@@ -1,30 +1,38 @@
 # IC-7610 Remote Control
 
-### Icom IC-7610 Web-Fernsteuerung mit einem Raspberry PI 4
+[🇩🇪 Deutsch](RAEDME_de.md)
 
-## Eigenschaften:
+### Web-based remote control for the Icom IC-7610 with a Raspberry Pi 4
 
-* nutzt IQ Daten des IC-7610 für Wasserfall und Demodulatoren
+![Raspberry Pi 4 connections](pics/rpi4conn_en.png)
 
-* Hochwertige RX Audiofilter, Rauschunterdrückung, Auto-Notch
+## The IC-7610 in your browser
 
-* vollständig integriert: FT4 und FT8, keine Zusatzprogramme erforderlich
+An SSB signal appears on the waterfall. Click it, fine-tune it in the zoom view, and reply using PTT in the browser. Your IC-7610 stays in the shack while you operate from your PC, tablet, or smartphone at home on your LAN or away via a VPN.
 
-* zwei Spektren/Wasserfälle für optimale Auflösung und feinfühlige Abstimmung
+- See the entire band at a glance. The Raspberry Pi uses I/Q data from the IC-7610 to generate two spectrum and waterfall displays. The full-band view shows where there’s activity. The zoom view shows the details around your receive frequency.
+- Tune SSB by ear. **Demodulation runs directly on the Pi**. Adjustable receive filters, noise reduction, and an automatic notch filter help you hear voices through interference.
+- **Operate FT4 and FT8 directly in the browser**. Click a decoded CQ call, complete the QSO, and record it in the ADIF logbook, all from the same interface. **WSJT-X isn’t required.**
 
-* Benutzeroberfläche läuft auf jedem Gerät: PC, Table, Smartphone usw.
+<img src="pics/ft8.png" alt="Built-in FT8 operation" width="500">
 
-* vollständiger ferngesteuerter QSO Betrieb in SSB oder FT4/8
+## Features
 
-* für den lokalen Betrieb zuhause oder über das Internet
+- Uses I/Q data from the IC-7610 for the waterfall displays and demodulators
+- High-quality RX audio filters, noise reduction, and automatic notch filtering
+- Built-in FT4 and FT8 operation without additional software
+- Two spectrum and waterfall displays for a wide view and precise tuning
+- Browser interface for PCs, tablets, and smartphones
+- Fully remote QSO operation in SSB, FT4, and FT8
+- Operation at home or over the internet
 
-![](/home/kurt/.config/marktext/images/dd5437dfe72be5dd0f90098980542843ef4e5fbe.png)
+![Web interface showing the full-band and zoom waterfalls in SSB mode](pics/ssb.png)
 
 ## Installation
 
-Die USB/IQ-Bridge benötigt einen Raspberry Pi mit USB 3.0 und [Raspberry Pi OS (64 Bit)](https://www.raspberrypi.com/software/operating-systems/). Der Controller kann auf demselben Pi oder auf einem separaten Linux-Rechner laufen. Richte zuerst die [Anschlüsse](#anschlüsse) ein.
+The USB/IQ bridge requires a Raspberry Pi with USB 3.0 and [Raspberry Pi OS (64-bit)](https://www.raspberrypi.com/software/operating-systems/). The controller can run on the same Pi or on a separate Linux computer. Set up the [connections](#connections) first.
 
-Auf Raspberry Pi OS, Debian und Ubuntu holst du das Repository so.
+On Raspberry Pi OS, Debian, or Ubuntu, clone the repository with these commands.
 
 ```bash
 sudo apt update
@@ -33,53 +41,53 @@ git clone https://github.com/dj0abr/IC-7610-Remote-Control.git "$HOME/kmcontrol"
 cd "$HOME/kmcontrol"
 ```
 
-| Skript | Zielsystem | Installiert |
+| Script | Target system | Installs |
 | --- | --- | --- |
-| `./install_all.sh` | Raspberry Pi | USB/IQ-Bridge, Backend und WebGUI auf demselben Gerät |
-| `./install_bridge.sh` | Raspberry Pi | USB/IQ-Bridge mit TCP-Port `50010` |
-| `./install_controller.sh` | Linux-Rechner | Backend und WebGUI für eine separat laufende Bridge |
+| `./install_all.sh` | Raspberry Pi | USB/IQ bridge, backend, and web interface on the same device |
+| `./install_bridge.sh` | Raspberry Pi | USB/IQ bridge on TCP port `50010` |
+| `./install_controller.sh` | Linux computer | Backend and web interface for a bridge running separately |
 
-Die Skripte installieren ihre Abhängigkeiten per `apt`. Der Controller unterstützt außerdem `dnf`, `pacman` und `zypper` auf Distributionen, deren Paketquellen die benötigten [Build-Abhängigkeiten](controller/README.md#backend-und-webgui) führen. Auf anderen Linux-Systemen verwendet der Installer die vorhandene Toolchain und Bibliotheken. Für die Systeminstallation verwendet er bei Bedarf `sudo`.
+The scripts install their dependencies using `apt`. The controller also supports `dnf`, `pacman`, and `zypper` on distributions whose package repositories provide the required [build dependencies](controller/README.md#backend-und-webgui). On other Linux systems, the installer uses the existing toolchain and libraries. It uses `sudo` when needed for system-wide installation.
 
-Die Controller-Installer laden standardmäßig den festgelegten Stand von [libft8 0.3.1](https://github.com/dj0abr/libft8/tree/e281d1a411f0980a914c9e0b9fd097f4c0d17500) von GitHub und bauen ihn mit. `LIBFT8_SOURCE_DIR` wählt einen eigenen Quellbaum. `LIBFT8_ROOT` wählt eine vorhandene libft8-Installation ab Version 0.3.1. Die Bridge-Installer beziehen den FTDI-Treiber bei Bedarf direkt von FTDI. Optional zeigt `KMCONTROL_FTDI_ARCHIVE` auf ein vorhandenes ARMv8-Treiberarchiv.
+By default, the controller installers fetch the pinned revision of [libft8 0.3.1](https://github.com/dj0abr/libft8/tree/e281d1a411f0980a914c9e0b9fd097f4c0d17500) from GitHub and build it as part of the installation. Set `LIBFT8_SOURCE_DIR` to use your own source tree or `LIBFT8_ROOT` to use an existing libft8 installation at version 0.3.1 or later. The bridge installers download the FTDI driver directly from FTDI when needed. You can also set `KMCONTROL_FTDI_ARCHIVE` to point to an existing ARMv8 driver archive.
 
-Mit systemd richten die Installer die jeweiligen Dienste samt Autostart ein. Bei einer Controller-Installation fragen sie bei Bedarf nach den Netzwerk-Anmeldedaten des IC-7610. Alternativ kannst du `KMCONTROL_ICOM_USER` und `KMCONTROL_ICOM_PASSWORD` vorher setzen. Auf Linux ohne laufendes systemd installiert `install_controller.sh` die Programme für den manuellen Start und zeigt die Startbefehle an.
+On systems running systemd, the installers set up the services and enable them at startup. When installing the controller, they prompt for the IC-7610 network credentials as needed. You can also set `KMCONTROL_ICOM_USER` and `KMCONTROL_ICOM_PASSWORD` beforehand. On Linux systems without a running systemd instance, `install_controller.sh` installs the programs for manual startup and prints the commands to run them.
 
-Bei einer Gesamtinstallation verbindet sich das Backend automatisch mit der lokalen Bridge. Bei getrennter Installation kannst du beispielsweise `KMCONTROL_PI_HOST=192.168.10.140 ./install_controller.sh` verwenden oder die Pi-Adresse später im **Setup** der WebGUI eintragen. `KMCONTROL_LISTEN_IP` überschreibt bei Bedarf die automatisch gewählte lokale IPv4-Adresse. Am Ende melden die Installer die Adresse der Bridge beziehungsweise die Webadresse mit Port `8086`.
+When you install everything on one Pi, the backend automatically connects to the local bridge. If you install them separately, you can run `KMCONTROL_PI_HOST=192.168.10.140 ./install_controller.sh` with your Pi’s IP address or enter the address later in the web interface under **Setup**. Set `KMCONTROL_LISTEN_IP` to override the automatically selected local IPv4 address if needed. When the installation finishes, the installers display the bridge address or the web address on port `8086`, as applicable.
 
-## Lokaler Zugriff zuhause
+## Local access at home
 
-Im Heimnetz bedienst du den IC-7610 direkt im Browser auf PC, Tablet oder Smartphone.
+On your home network, you can operate the IC-7610 directly from a browser on your PC, tablet, or smartphone.
 
-Öffne zum Beispiel [http://192.168.10.140:8086/](http://192.168.10.140:8086/) und ersetze die Beispiel-IP durch die Adresse deines Pi. Beim Wechsel auf ein anderes Gerät schließe zuerst den bisherigen Tab, damit der Bedienplatz frei wird.
+Open [http://192.168.10.140:8086/](http://192.168.10.140:8086/) and replace the example IP with your Pi’s address. When switching devices, close the previous browser tab first to free up the control session.
 
-## Zugriff über das Internet
+## Access over the internet
 
-Über ein VPN ins Heimnetz erreichst du die Weboberfläche von unterwegs unter derselben Adresse.
+When you’re away from home, connect to your home network over a VPN and open the web interface at the same address.
 
-Falls dein VPN eine Portfreigabe braucht, leite den Port des VPN-Dienstes im Heimrouter weiter. Den Web-Port `8086` lässt du am Router geschlossen, da die Funksteuerung darüber ohne Anmeldung erreichbar ist.
+If your VPN requires port forwarding, forward the VPN service’s port on your home router. Keep web port `8086` closed on the router because the radio controls on that port are accessible without signing in.
 
-## Anschlüsse
+## Connections
 
-Über Ethernet steuerst du den IC-7610. Die I/Q-Daten für Empfang und Wasserfälle kommen per USB zum Pi.
+The IC-7610 is controlled over Ethernet. The I/Q data for reception and the waterfall displays reaches the Pi over USB.
 
-- **IC-7610:** Schließe das Funkgerät per Ethernet ans Heimnetz an. Die Adresse steht unter **MENU → SET → Network → IP Address**. Schalte dort **Network Control** ein und richte unter **Network User1** oder **Network User2** die Anmeldedaten ein.
-- **Raspberry Pi:** Verbinde den Pi mit dem Heimnetz. Die IP findest du in der DHCP-Geräteliste des Routers oder am Pi mit `hostname -I`. Reserviere die Pi-Adresse im Router, damit sie beim Neustart gleich bleibt. Danach kann der Pi ohne Monitor, Tastatur und Maus laufen.
-- **USB 3.0:** Verbinde die rückseitige USB-3.0-Buchse des IC-7610 mit einem blauen USB-3.0-Port am Pi. Verwende ein USB-3.0-Kabel. USB 2.0 reicht für den I/Q-Strom nicht aus.
+- **IC-7610**. Connect the radio to your home network over Ethernet. Its address is listed under **MENU → SET → Network → IP Address**. In the **Network** menu, enable **Network Control** and configure credentials under **Network User1** or **Network User2**.
+- **Raspberry Pi**. Connect the Pi to your home network. Find its IP address in your router’s DHCP device list or by running `hostname -I` on the Pi. Reserve the Pi’s IP address on the router so it stays the same after a restart. The Pi can then run without a monitor, keyboard, or mouse.
+- **USB 3.0**. Connect the rear USB 3.0 port on the IC-7610 to a blue USB 3.0 port on the Pi using a USB 3.0 cable. USB 2.0 cannot keep up with the I/Q data stream.
 
-## Grundlegende Einstellungen
+## Basic settings
 
-Im **Setup** legst du fest, welches Funkgerät und welche Audiogeräte die Weboberfläche verwendet.
+Under **Setup**, select the radio and audio devices for the web interface.
 
-Trage **IP des IC-7610** ein. Die Pi-Adresse ist nach der Skriptinstallation bereits gesetzt. Wähle unter **Wiedergabegerät** und **Eingabegerät** die Lautsprecher oder Kopfhörer und das Mikrofon deines Browser-Geräts. Wenn nur **Systemstandard** erscheint, gib die Geräte über die entsprechende Schaltfläche frei.
+Enter the **IC-7610 IP address**. The installation script has already set the Pi’s address. Under **Output device** and **Input device**, select the speakers or headphones and the microphone on the device running your browser. If you only see **System default**, use the corresponding button to grant access to the devices.
 
-Stelle für den Sendeton am IC-7610 **MENU → SET → Connectors → MOD Input → DATA OFF MOD** auf **LAN** und schalte **Split** aus.
+For transmit audio, set **MENU → SET → Connectors → MOD Input → DATA OFF MOD** to **LAN** on the IC-7610 and turn **Split** off.
 
-## Audio einschalten
+## Turn on audio
 
-Ein Klick auf **Audio einschalten** oben rechts startet den Empfangston und aktiviert das Mikrofon. Erlaube den Mikrofonzugriff, wenn der Browser danach fragt.
+Click **Turn audio on** in the top right to start receive audio and enable the microphone. Grant microphone access when the browser prompts you.
 
-Bei Zugriff per HTTP auf die Pi-IP braucht das Mikrofon eine Browser-Ausnahme. Öffne in Chrome oder Chromium die folgende Adresse, trage die Webadresse deines Pi ein, setze die Option auf **Enabled** und starte den Browser neu.
+When accessing the Pi’s IP address over HTTP, the browser needs an exception to allow microphone access. In Chrome or Chromium, open the following address, enter your Pi’s web address, set the option to **Enabled**, and restart the browser.
 
 ```text
 chrome://flags/#unsafely-treat-insecure-origin-as-secure
@@ -89,23 +97,23 @@ chrome://flags/#unsafely-treat-insecure-origin-as-secure
 http://192.168.10.140:8086
 ```
 
-Bei HTTPS oder `localhost` genügt die normale Mikrofonfreigabe. [Chromium-Dokumentation](https://www.chromium.org/Home/chromium-security/deprecating-powerful-features-on-insecure-origins/)
+With HTTPS or `localhost`, granting microphone access when prompted is enough. [Chromium documentation](https://www.chromium.org/Home/chromium-security/deprecating-powerful-features-on-insecure-origins/)
 
-## Ein typisches SSB-QSO
+## A typical SSB QSO
 
-Mit dem Fullband-Wasserfall findest du ein Signal, im Zoom stimmst du es fein ab. Zum Senden nutzt du die PTT unter den Wasserfällen.
+Use the Fullband waterfall to find a signal and the Zoom waterfall to fine-tune it. Use the PTT button below the waterfalls to transmit.
 
-1. Wähle unter **Empfang** das Band und das passende Seitenband. Klicke für die Grobabstimmung in den **Fullband**-Wasserfall und für die Feinabstimmung in den **Zoom**-Wasserfall.
-2. Wähle unter **Setup → PTT-Modus** zwischen **Halten** und **Rasten**. Bei **Halten** endet die Aussendung beim Loslassen, bei **Rasten** beim nächsten Druck oder nach fünf Minuten.
-3. Stelle die **Sendeleistung** ein, betätige **PTT** und sprich ins Mikrofon. Außerhalb von Eingabefeldern funktioniert auch die **Leertaste**.
+1. Under **Receive**, select the band and the appropriate sideband. Click in the **Fullband** waterfall for coarse tuning and in the **Zoom** waterfall for fine-tuning.
+2. Under **Setup → PTT mode**, choose **Hold** or **Toggle**. In **Hold** mode, transmission ends when you release PTT. In **Toggle** mode, it ends when you press PTT again or after five minutes.
+3. Set the **RF power**, press **PTT**, and speak into the microphone. You can also use the **Space bar** when the cursor is outside an input field.
 
-Bei Bedarf kannst du im **Setup** den **TX-Kompressor** zuschalten. Im Menü **Filter** stellst du die Empfangsbandbreite, die Rauschreduktion und das Notch-Filter ein.
+You can enable the **TX compressor** under **Setup**. Use the **Filter** menu to adjust the receive bandwidth, noise reduction, and notch filter.
 
-## FT4- und FT8-Betrieb
+## FT4 and FT8 operation
 
-Für FT4 und FT8 erscheint statt des Zoom-Wasserfalls eine Ansicht mit dekodierten Meldungen und eigenem Audio-Wasserfall. Das Funkgerät stellt die Standardfrequenz des Bands automatisch ein.
+In FT4 and FT8, the zoom waterfall gives way to a view with decoded messages and a separate audio waterfall. The radio automatically tunes to the standard frequency for the band.
 
-1. Wähle unter **Empfangsansicht** den Eintrag **FT4/FT8** und dann die gewünschte **Betriebsart**. Trage **Eigenes Rufzeichen** und **QTH-Locator** ein. Die Uhr des Pi muss für die Zeitschlitze synchronisiert sein.
-2. Aktiviere **Auto-QSO** und klicke auf **CQ rufen** oder auf eine empfangene CQ-Zeile. **Auto-Antwort** reagiert auf Rufe an dein Rufzeichen, **Auto-CQ** wiederholt deinen CQ-Ruf und **Auto-CQ-Antwort** wählt passende empfangene CQ-Rufe aus.
+1. Under **Receive view**, select **FT4/FT8** and choose the desired **Mode**. Enter your **Own callsign** and **QTH-Locator**. Synchronize the backend computer’s clock to keep the time slots aligned.
+2. Click **Call CQ** to call CQ once, or click a decoded CQ line to start a QSO. Under **Auto mode**, select **Call CQ** to repeat your CQ call or **Answer CQ and directed calls** to respond automatically.
 
-[Details zum FT-Betrieb und ADIF-Logbuch](controller/README.md#ft4-und-ft8)
+[Details on FT operation and the ADIF logbook (German)](controller/README.md#ft4-und-ft8)
