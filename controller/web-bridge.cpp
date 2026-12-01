@@ -12,6 +12,7 @@
 
 #include "ft-adif-path.hpp"
 #include "icom-lan.hpp"
+#include "quiet-mode.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -694,6 +695,8 @@ int main(int argc, char** argv)
     QCommandLineParser options;
     options.setApplicationDescription(QStringLiteral("Weboberfläche für kmcontrol"));
     options.addHelpOption();
+    const QCommandLineOption verbose(QStringLiteral("verbose"), QStringLiteral("Ausführliche Meldungen für die Entwicklung."));
+    options.addOption(verbose);
     const QCommandLineOption port(QStringLiteral("port"), QStringLiteral("HTTP-/WebSocket-Port"),
                                   QStringLiteral("Port"), QString::number(defaultPort));
     const QCommandLineOption backendPort(QStringLiteral("backend-port"), QStringLiteral("TCP-Port des Backends"),
@@ -704,6 +707,11 @@ int main(int argc, char** argv)
     options.addOption(backendPort);
     options.addOption(listen);
     options.process(app);
+    const bool verboseMode = options.isSet(verbose) || kmcontrol::verboseEnvironment();
+    if (!verboseMode)
+    {
+        kmcontrol::quietQtMessages();
+    }
     try
     {
         const auto webPort = portNumber(options.value(port));
@@ -718,7 +726,10 @@ int main(int argc, char** argv)
         signalSet.async_wait(beast::bind_front_handler(stopOnSignal, &context));
         WebServer server(context, Tcp::endpoint(address, webPort), portNumber(options.value(backendPort)));
         server.start();
-        std::cout << "kmcontrol-WebGUI auf http://" << address.to_string() << ':' << webPort << "/\n" << std::flush;
+        if (verboseMode)
+        {
+            std::cout << "kmcontrol-WebGUI auf http://" << address.to_string() << ':' << webPort << "/\n" << std::flush;
+        }
         context.run();
     }
     catch (const std::exception& error)

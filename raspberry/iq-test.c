@@ -46,8 +46,8 @@ enum { CMD_OUT = 0x02, CMD_IN = 0x82, IQ_IN = 0x84, BLOCK_SIZE = 256 * 1024 };
 enum { CIV_RADIO = 0x98, CIV_PC = 0xe0, EXPECTED_BYTES_PER_SEC = 7680000 };
 
 static volatile sig_atomic_t interrupted;
-static int debug_enabled;
-static int log_session_errors = 1;
+static int verbose_enabled;
+static int log_session_errors;
 
 static void session_error(const char *format, ...)
 {
@@ -134,7 +134,7 @@ static int civ(FT_HANDLE handle, const uint8_t *command, size_t command_size,
             return 0;
         }
 
-        if (debug_enabled) {
+        if (verbose_enabled) {
             fprintf(stderr, "USB-CI-V %02X %02X RX (FTDI %u, %u Byte):",
                     command[0], command_size > 1 ? command[1] : 0, status, transferred);
             for (size_t i = 0; i < transferred && i < 64; ++i) {
@@ -386,7 +386,7 @@ static int handle_control(FT_HANDLE handle, int client, const char *command,
         return -2;
     }
     *center = target;
-    if (debug_enabled) {
+    if (verbose_enabled) {
         printf("SUB auf %" PRIu64 " Hz eingestellt und zurückgelesen.\n", target);
     }
     return send_control_reply(client, sample_index, CONTROL_OK, *center);
@@ -441,7 +441,7 @@ static int stream_tcp(FT_HANDLE handle, int listener, int client, uint64_t targe
             sample_index += count / 4;
         }
     }
-    if (debug_enabled) {
+    if (verbose_enabled) {
         printf("TCP-Sitzung: %" PRIu64 " komplexe Samples in %.2f s gesendet.\n",
                sample_index, seconds() - start);
     }
@@ -509,9 +509,9 @@ static int test_stream(FT_HANDLE handle, FILE *report, uint8_t *snapshot, size_t
 static int radio_session(int probe, uint64_t target_hz, int capture_snapshot,
                          int listener, int client)
 {
-    FILE *report = client < 0 || debug_enabled ? stdout : NULL;
-    if (capture_snapshot) {
-        report = stderr;
+    FILE *report = NULL;
+    if (client < 0 || verbose_enabled) {
+        report = capture_snapshot ? stderr : stdout;
     }
     const uint8_t get_main[] = {0x25, 0x00};
     const uint8_t get_sub[] = {0x25, 0x01};
@@ -668,11 +668,12 @@ static int serve(uint64_t target_hz, const char *pi_address)
         close(listener);
         return 1;
     }
-    printf("I/Q-TCP-Server wartet auf %s:%d (SUB %" PRIu64 " Hz).\n",
-           pi_address, TCP_PORT, target_hz);
+    if (verbose_enabled) {
+        printf("I/Q-TCP-Server wartet auf %s:%d (SUB %" PRIu64 " Hz).\n",
+               pi_address, TCP_PORT, target_hz);
+    }
 
     int exit_status = 0;
-    double next_error_log = 0;
     while (!interrupted) {
         struct pollfd socket = {.fd = listener, .events = POLLIN};
         int ready = poll(&socket, 1, 1000);
@@ -702,11 +703,10 @@ static int serve(uint64_t target_hz, const char *pi_address)
         const int buffer_size = BLOCK_SIZE;
         setsockopt(client, SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size));
         char peer_ip[INET_ADDRSTRLEN] = "?";
-        if (debug_enabled) {
+        if (verbose_enabled) {
             inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof(peer_ip));
             printf("I/Q-Client %s:%u verbunden.\n", peer_ip, ntohs(peer.sin_port));
         }
-        log_session_errors = debug_enabled || seconds() >= next_error_log;
         const int result = radio_session(0, target_hz, 0, listener, client);
         close(client);
         if (result == 2) {
@@ -714,12 +714,7 @@ static int serve(uint64_t target_hz, const char *pi_address)
             exit_status = 1;
             break;
         }
-        if (result == 0) {
-            next_error_log = 0;
-        } else if (log_session_errors) {
-            next_error_log = seconds() + 60;
-        }
-        if (debug_enabled) {
+        if (verbose_enabled) {
             printf("I/Q-Client %s:%u getrennt.\n", peer_ip, ntohs(peer.sin_port));
         }
     }
@@ -729,34 +724,41 @@ static int serve(uint64_t target_hz, const char *pi_address)
 
 int main(int argc, char **argv)
 {
-    debug_enabled = getenv("IQ_DEBUG") != NULL;
-    const int probe = argc == 2 && strcmp(argv[1], "--probe") == 0;
-    const int server = argc > 1 && strcmp(argv[1], "--serve") == 0;
+    const char *verbose = getenv("KMCONTROL_VERBOSE");
+    verbose_enabled = verbose && strcmp(verbose, "1") == 0;
+    int first = 1;
+    if (first < argc && strcmp(argv[first], "--verbose") == 0) {
+        verbose_enabled = 1;
+        ++first;
+    }
+    const int probe = first < argc && strcmp(argv[first], "--probe") == 0;
+    const int server = first < argc && strcmp(argv[first], "--serve") == 0;
     const char *pi_address = default_pi_address;
     uint64_t target_hz = server ? 28150000 : 18118000;
     int capture_snapshot = 0;
-    if (!probe) {
-        for (int i = server ? 2 : 1; i < argc; ++i) {
-            if (!server && strcmp(argv[i], "--snapshot") == 0) {
-                capture_snapshot = 1;
-            } else if (server && strcmp(argv[i], "--listen") == 0 && i + 1 < argc) {
-                pi_address = argv[++i];
-            } else if (strcmp(argv[i], "--sub-hz") == 0 && i + 1 < argc) {
-                const char *value = argv[++i];
-                char *end;
-                errno = 0;
-                target_hz = strtoull(value, &end, 10);
-                if (errno || end == value || *end || target_hz < 30000 || target_hz > 60000000) {
-                    fprintf(stderr, "Ungültige SUB-Frequenz in Hz.\n");
-                    return 2;
-                }
-            } else {
-                fprintf(stderr, "Aufruf: %s [--probe | --serve [--listen IPv4] [--sub-hz Hz] | "
-                        "[--sub-hz Hz] [--snapshot]]\n", argv[0]);
+    for (int i = first + (probe || server); i < argc; ++i) {
+        if (strcmp(argv[i], "--verbose") == 0) {
+            verbose_enabled = 1;
+        } else if (!probe && !server && strcmp(argv[i], "--snapshot") == 0) {
+            capture_snapshot = 1;
+        } else if (server && strcmp(argv[i], "--listen") == 0 && i + 1 < argc) {
+            pi_address = argv[++i];
+        } else if (!probe && strcmp(argv[i], "--sub-hz") == 0 && i + 1 < argc) {
+            const char *value = argv[++i];
+            char *end;
+            errno = 0;
+            target_hz = strtoull(value, &end, 10);
+            if (errno || end == value || *end || target_hz < 30000 || target_hz > 60000000) {
+                fprintf(stderr, "Ungültige SUB-Frequenz in Hz.\n");
                 return 2;
             }
+        } else {
+            fprintf(stderr, "Aufruf: %s [--verbose] [--probe | --serve [--listen IPv4] [--sub-hz Hz] | "
+                    "[--sub-hz Hz] [--snapshot]]\n", argv[0]);
+            return 2;
         }
     }
+    log_session_errors = !server || verbose_enabled;
     struct sigaction handler = {.sa_handler = stop};
     sigemptyset(&handler.sa_mask);
     sigaction(SIGINT, &handler, NULL);

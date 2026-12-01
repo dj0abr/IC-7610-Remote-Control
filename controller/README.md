@@ -104,6 +104,8 @@ Neben der nächsten Aktion zählt **TX in …** bis zum eingeplanten Start. Sola
 
 libft8 schreibt abgeschlossene QSOs in `ft4-ft8.adi` im lokalen Datenverzeichnis des Backends. Unter Linux ist das standardmäßig `~/.local/share/kmcontrol/kmcontrol-backend/`. Neue Einträge verwenden die bestätigte Dial-Frequenz in `FREQ`. Über **ADIF:** im FT-Fenster lässt sich das gesamte Logbuch herunterladen.
 
+Das Backend prüft das Logbuch beim Start und danach stündlich. Es entfernt QSOs, deren UTC-Endzeit mehr als sieben Tage zurückliegt, und wartet dabei gegebenenfalls das laufende FT-QSO ab. Fehlt die Endzeit, verwendet es die Startzeit. Einträge ohne auswertbaren Zeitstempel bleiben erhalten. Die Erkennung der letzten 72 Stunden funktioniert weiterhin über dieses Logbuch.
+
 Für den automatischen Upload neuer QSOs hinterlegst du unter **Setup → QRZ.com-Logbuchschlüssel** den API-Schlüssel. Das Backend speichert ihn mit Dateirechten `600` als `ft4-ft8.adi.qrz-key` neben dem Logbuch. Die Kachel zeigt nach dem Öffnen den Status an und lässt das Eingabefeld leer. **Schlüssel entfernen** deaktiviert den Upload dauerhaft. Ein bereits gesetzter `KMCONTROL_QRZ_API_KEY` gilt bis zum ersten Speichern oder Entfernen in der Kachel. Ein geänderter Schlüssel wirkt sofort und beendet einen laufenden FT-Austausch. Die FT-Ansicht zeigt Ergebnis oder Fehler für ADIF und QRZ an.
 
 ### TCP-Schnittstelle der Web-Bridge

@@ -1,4 +1,6 @@
+#include "adif-retention.hpp"
 #include "ft-adif-path.hpp"
+#include "quiet-mode.hpp"
 #include "spectrum.hpp"
 #include "iq-utc-clock.hpp"
 #include "main-control.hpp"
@@ -56,6 +58,8 @@ constexpr qint64 sstvHighestToneHz = 2300;
 constexpr auto sstvUploadTimeout = std::chrono::seconds(8);
 constexpr qint64 iqPerFtSample = SsbDemodulator::inputRate / ft8::sample_rate;
 constexpr int maxQrzKeyBytes = 256;
+constexpr auto adifCheckInterval = std::chrono::hours(1);
+constexpr auto adifRetryInterval = std::chrono::minutes(1);
 static_assert(SsbDemodulator::inputRate % ft8::sample_rate == 0);
 static_assert(RxAudioFilter::sampleRate == ft8::sample_rate);
 namespace rtty = kmcontrol::rtty;
@@ -386,6 +390,8 @@ public:
         m_ftConfig.ptt_lead_ms = pttLeadMs;
         m_ftConfig.qrz_api_key = readQrzKey();
         m_ftCleanup.setMaxThreadCount(1);
+        m_adifTimer.setSingleShot(true);
+        connect(&m_adifTimer, &QTimer::timeout, this, &Backend::checkAdifRetention);
         m_ftPoll.setInterval(5);
         m_ftPoll.setTimerType(Qt::PreciseTimer);
         connect(&m_ftPoll, &QTimer::timeout, this, &Backend::pollFt);
@@ -431,6 +437,7 @@ public:
         QMetaObject::invokeMethod(m_mainControl, "stop", Qt::BlockingQueuedConnection);
         m_mainThread.quit();
         m_mainThread.wait();
+        m_ftCleanup.waitForDone();
     }
 
     bool start()
@@ -456,6 +463,7 @@ public:
         connect(&m_spectrumThread, &QThread::finished, m_spectrum, &QObject::deleteLater);
         m_spectrumThread.setObjectName(QStringLiteral("kmcontrol-fft"));
         m_spectrumThread.start();
+        checkAdifRetention();
         qInfo("Web-Bridge-Schnittstelle auf 127.0.0.1:50020");
         if (!m_ftConfig.qrz_api_key.empty())
         {
@@ -1560,6 +1568,8 @@ private:
 
     void handleFtCommand(const QString& operation, const QJsonObject& request)
     {
+        m_ftLastCommand = std::chrono::steady_clock::now();
+        m_adifResumeAuto = ft8::AutoMode::Off;
         if (operation == QStringLiteral("ft_qrz_key"))
         {
             configureQrzKey(request);
@@ -1661,9 +1671,89 @@ private:
         submit(m_ft->command(std::move(command)));
     }
 
+    void reportAdifRetentionError(const QString& error)
+    {
+        const auto text = QStringLiteral("ADIF-Aufbewahrung: %1").arg(error);
+        qWarning().noquote() << text;
+        sendFtNotice(QStringLiteral("adif"), text, {}, QStringLiteral("error"));
+    }
+
+    void checkAdifRetention()
+    {
+        if (m_ft)
+        {
+            const bool waitingForContact = m_ftState == ft8::State::Receiving ||
+                (m_ftAuto == ft8::AutoMode::CallCQ && m_ftState == ft8::State::CallingCQ && m_ftPeer.isEmpty());
+            if (!waitingForContact || m_ftRadio ||
+                std::chrono::steady_clock::now() - m_ftLastCommand < std::chrono::seconds(1))
+            {
+                m_adifTimer.start(adifRetryInterval);
+                return;
+            }
+        }
+
+        const auto now = QDateTime::currentDateTimeUtc();
+        const auto path = QString::fromStdString(m_ftConfig.adif_log_path.string());
+        try
+        {
+            const auto checked = kmcontrol::retainAdif(path, now, false);
+            if (checked != kmcontrol::AdifRetention::Expired)
+            {
+                m_adifTimer.start(checked == kmcontrol::AdifRetention::Busy ? adifRetryInterval : adifCheckInterval);
+                return;
+            }
+        }
+        catch (const std::exception& error)
+        {
+            reportAdifRetentionError(QString::fromUtf8(error.what()));
+            m_adifTimer.start(adifCheckInterval);
+            return;
+        }
+
+        // libft8 opens the log before locking its inode. Drain every writer
+        // before replacing that inode so a late append cannot go to the old file.
+        const auto automatic = m_ftAuto;
+        stopFt();
+        m_adifMaintenance = true;
+        m_adifResumeAuto = automatic;
+        m_ftCleanup.start([this, path, now] {
+            auto result = kmcontrol::AdifRetention::Unchanged;
+            QString error;
+            try
+            {
+                result = kmcontrol::retainAdif(path, now, true);
+            }
+            catch (const std::exception& failure)
+            {
+                error = QString::fromUtf8(failure.what());
+            }
+            QMetaObject::invokeMethod(this, [this, result, error] {
+                m_adifMaintenance = false;
+                const auto automatic = std::exchange(m_adifResumeAuto, ft8::AutoMode::Off);
+                if (!error.isEmpty())
+                {
+                    reportAdifRetentionError(error);
+                }
+                m_adifTimer.start(result == kmcontrol::AdifRetention::Busy ? adifRetryInterval : adifCheckInterval);
+                startFt();
+                if (automatic != ft8::AutoMode::Off && m_ft && ftCanTransmit())
+                {
+                    maybeArmFt();
+                    if (m_ftTxAuthorized)
+                    {
+                        ft8::Command command(ft8::Command::Type::SetAuto);
+                        command.automatic = automatic;
+                        m_ft->command(std::move(command));
+                    }
+                }
+                sendFtState();
+            }, Qt::QueuedConnection);
+        });
+    }
+
     void startFt()
     {
-        if (m_ft || !m_ftMode || m_mainHz <= 0 || !m_active || m_active != m_desired)
+        if (m_adifMaintenance || m_ft || !m_ftMode || m_mainHz <= 0 || !m_active || m_active != m_desired)
         {
             return;
         }
@@ -1683,6 +1773,7 @@ private:
 
     void stopFt()
     {
+        m_adifResumeAuto = ft8::AutoMode::Off;
         m_ftTxAuthorized = false;
         m_ftDisarmRequest = 0;
         cancelFtRadio();
@@ -2721,6 +2812,10 @@ private:
     QSettings m_settings;
     std::unique_ptr<ft8::Transceiver> m_ft;
     QThreadPool m_ftCleanup;
+    QTimer m_adifTimer;
+    bool m_adifMaintenance = false;
+    ft8::AutoMode m_adifResumeAuto = ft8::AutoMode::Off;
+    std::chrono::steady_clock::time_point m_ftLastCommand{};
     std::vector<ft8::Sample> m_ftPcm;
     bool m_ftAudioRejectionLogged = false;
     struct FtRadio
@@ -2819,11 +2914,17 @@ int main(int argc, char** argv)
     const QCommandLineOption pi(QStringLiteral("pi"), QStringLiteral("Adresse des Pi"),
                                 QStringLiteral("Host"));
     parser.addOption(pi);
+    const QCommandLineOption verbose(QStringLiteral("verbose"), QStringLiteral("Ausführliche Meldungen für die Entwicklung."));
+    parser.addOption(verbose);
     const QCommandLineOption ftPttLead(QStringLiteral("ft-ptt-lead-ms"),
                                        QStringLiteral("FT-PTT-Vorlauf in Millisekunden"), QStringLiteral("MS"),
                                        QStringLiteral("280"));
     parser.addOption(ftPttLead);
     parser.process(app);
+    if (!parser.isSet(verbose) && !kmcontrol::verboseEnvironment())
+    {
+        kmcontrol::quietQtMessages();
+    }
 
     bool validLead = false;
     const int pttLeadMs = parser.value(ftPttLead).toInt(&validLead);
