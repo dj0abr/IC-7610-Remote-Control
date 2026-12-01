@@ -26,6 +26,8 @@ Ein SSB-Signal taucht im Wasserfall auf. Du klickst es an, stimmst im Zoom fein 
 
 * vollständig integriert: RTTY, keine Zusatzprogramme erforderlich
 
+* vollständig integriert: SSTV, keine Zusatzprogramme erforderlich
+
 * zwei Spektren/Wasserfälle für optimale Auflösung und feinfühlige Abstimmung
 
 * Benutzeroberfläche läuft auf jedem Gerät: PC, Table, Smartphone usw.

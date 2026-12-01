@@ -22,6 +22,7 @@ An SSB signal appears on the waterfall. Click it, fine-tune it in the zoom view,
 - High-quality RX audio filters, noise reduction, and automatic notch filtering
 - Built-in FT4 and FT8 operation without additional software
 - Built-in RTTY operation without additional software
+- Built-in SSTV operation without additional software
 - Two spectrum and waterfall displays for a wide view and precise tuning
 - Browser interface for PCs, tablets, and smartphones
 - Fully remote QSO operation in SSB, FT4, and FT8
