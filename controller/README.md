@@ -17,7 +17,7 @@ Der [Quellenindex](../doc/Quellen.md) verlinkt die CI-V-Referenz von Icom, die w
 
 ## Backend und WebGUI
 
-Für die [automatische Installation](../README.md#installation) auf einem Linux-Rechner steht im Hauptverzeichnis `./install_controller.sh` bereit. Das Skript baut bei Bedarf den lokalen libft8multi-Quellbaum und installiert Backend und WebGUI. Auf einem System mit systemd richtet es den Autostart ein.
+Für die [automatische Installation](../README.md#installation) auf einem Linux-Rechner steht im Hauptverzeichnis `./install_controller.sh` bereit. Das Skript baut libft8multi aus lokalen Quellen oder lädt dafür den festgelegten Stand von GitHub. Es installiert Backend und WebGUI und richtet auf Systemen mit systemd den Autostart ein.
 
 Das Backend und die HTTP-/WebSocket-Bridge sind C++20-Programme. Der Build verwendet CMake ab 3.20, libft8multi ab Version 0.3.2, Boost, Qt 5.15, FFTW für einfache Genauigkeit (fftw3f), LiquidDSP und SpeexDSP. GNU Fortran wird beim separaten Bau von libft8multi benötigt. CMake verwendet standardmäßig die vorhandene LiquidDSP-Installation des QO100-Transceivers und das SpeexDSP-Bundle aus QO100_TRX2. Andere Pfade lassen sich mit `-DLIQUID_ROOT=/pfad/zu/libs` und `-DSPEEXDSP_ROOT=/pfad/zum/bundle` setzen. Ohne passendes SpeexDSP-Bundle verwendet der Build das per pkg-config installierte SpeexDSP-Entwicklungspaket.
 

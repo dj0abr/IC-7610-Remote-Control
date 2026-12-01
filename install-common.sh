@@ -16,6 +16,7 @@ KMCONTROL_LISTEN_IP legt die lokale IPv4-Adresse für Bridge oder WebGUI fest.
 KMCONTROL_PI_HOST gibt bei der separaten Controller-Installation die Adresse des Bridge-Pi vor.
 LIBFT8MULTI_ROOT wählt eine vorhandene libft8multi-Installation.
 LIBFT8MULTI_SOURCE_DIR wählt den libft8multi-Quellbaum für den automatischen Build.
+Ohne lokalen Quellbaum lädt der Installer einen festen Stand von GitHub.
 EOF
 }
 
@@ -147,23 +148,42 @@ find_ft8multi() {
         ft8multi_prefix=$(realpath -e -- "$ft8multi_prefix") || fail 'LIBFT8MULTI_ROOT ist nicht erreichbar.'
         return
     fi
+    local header=include/libft8multi/libft8multi.hpp
     if [[ -z $ft8multi_source ]]; then
-        if [[ -f $project_dir/../libft8multi/include/libft8multi/libft8multi.hpp ]]; then
-            ft8multi_source=$project_dir/../libft8multi
-        else
-            ft8multi_source=$project_dir/../../ft8/libft8multi
-        fi
+        local candidate
+        for candidate in "$project_dir/../libft8multi" "$project_dir/../../ft8/libft8multi"; do
+            if [[ -f $candidate/$header ]]; then
+                ft8multi_source=$candidate
+                break
+            fi
+        done
+        [[ -n $ft8multi_source ]] || return 0
     fi
-    [[ -f $ft8multi_source/include/libft8multi/libft8multi.hpp ]] ||
-        fail 'libft8multi-Quellbaum fehlt. Setze LIBFT8MULTI_SOURCE_DIR oder LIBFT8MULTI_ROOT.'
+    [[ -f $ft8multi_source/$header ]] || fail 'LIBFT8MULTI_SOURCE_DIR enthält keinen libft8multi-Quellbaum.'
     ft8multi_source=$(realpath -e -- "$ft8multi_source")
+}
+
+download_ft8multi() {
+    local destination=$1
+    # libft8multi 0.3.2, tested with this version of kmcontrol.
+    local revision=26cddb73e2c316a28af829ff92e31d7fbe5c6eac
+    printf '%s\n' 'Lade libft8multi 0.3.2 von GitHub.'
+    git init --quiet "$destination"
+    git -C "$destination" fetch --quiet --depth=1 https://github.com/dj0abr/libft8multi.git "$revision" ||
+        fail 'libft8multi konnte nicht von GitHub geladen werden. Setze LIBFT8MULTI_SOURCE_DIR oder LIBFT8MULTI_ROOT.'
+    git -C "$destination" checkout --quiet --detach "$revision"
 }
 
 build_controller() {
     local prefix=$ft8multi_prefix
     if [[ -z $prefix ]]; then
+        local source=$ft8multi_source
+        if [[ -z $source ]]; then
+            source=$work_dir/libft8multi-source
+            download_ft8multi "$source"
+        fi
         prefix=$work_dir/libft8multi-install
-        cmake -S "$ft8multi_source" -B "$work_dir/libft8multi-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+        cmake -S "$source" -B "$work_dir/libft8multi-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
         cmake --build "$work_dir/libft8multi-build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
         cmake --install "$work_dir/libft8multi-build" --prefix "$prefix"
     fi
