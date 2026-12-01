@@ -16,9 +16,9 @@ void check(bool ok, const char* message)
     }
 }
 
-ft8::Time utc(std::chrono::milliseconds elapsed)
+ft8multi::Time utc(std::chrono::milliseconds elapsed)
 {
-    return ft8::Time{} + 1000s + elapsed;
+    return ft8multi::Time{} + 1000s + elapsed;
 }
 
 IqUtcClock::SteadyTime steady(std::chrono::milliseconds elapsed)
@@ -30,7 +30,7 @@ IqUtcClock::SteadyTime steady(std::chrono::milliseconds elapsed)
 int main()
 {
     IqUtcClock clock;
-    constexpr std::int64_t rate = ft8::sample_rate;
+    constexpr std::int64_t rate = ft8multi::sample_rate;
     constexpr std::int64_t initialOrigin = 1000 * rate;
 
     check(!clock.observeSystemClock(utc(1s), steady(1s)), "Initial observation");

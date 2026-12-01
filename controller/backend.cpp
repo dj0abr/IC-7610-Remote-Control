@@ -8,7 +8,7 @@
 #include "ssb-demod.hpp"
 #include "sstv/sstv.hpp"
 
-#include <libft8/libft8.hpp>
+#include <libft8multi/libft8multi.hpp>
 
 #include <QCoreApplication>
 #include <QCommandLineParser>
@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
@@ -56,12 +57,15 @@ constexpr int sstvRowsPerChunk = 2;
 constexpr int sstvRowsPerBatch = 8;
 constexpr qint64 sstvHighestToneHz = 2300;
 constexpr auto sstvUploadTimeout = std::chrono::seconds(8);
-constexpr qint64 iqPerFtSample = SsbDemodulator::inputRate / ft8::sample_rate;
+constexpr qint64 iqPerFtSample = SsbDemodulator::inputRate / ft8multi::sample_rate;
+constexpr int ftMinTxOffset = 200;
+constexpr int ftSignalMarginHz = 70;
+constexpr int ftParallelTxUpperHz = 2900; // IC-7610 default USB TX bandwidth, TBW WIDE.
 constexpr int maxQrzKeyBytes = 256;
 constexpr auto adifCheckInterval = std::chrono::hours(1);
 constexpr auto adifRetryInterval = std::chrono::minutes(1);
-static_assert(SsbDemodulator::inputRate % ft8::sample_rate == 0);
-static_assert(RxAudioFilter::sampleRate == ft8::sample_rate);
+static_assert(SsbDemodulator::inputRate % ft8multi::sample_rate == 0);
+static_assert(RxAudioFilter::sampleRate == ft8multi::sample_rate);
 namespace rtty = kmcontrol::rtty;
 namespace sstv = kmcontrol::sstv;
 static_assert(RxAudioFilter::sampleRate == rtty::sample_rate);
@@ -114,20 +118,20 @@ QString sstvModeName(sstv::Mode mode)
     return {};
 }
 
-std::optional<ft8::Mode> parseFtMode(const QString& mode)
+std::optional<ft8multi::Mode> parseFtMode(const QString& mode)
 {
     if (mode == QStringLiteral("FT8"))
     {
-        return ft8::Mode::FT8;
+        return ft8multi::Mode::FT8;
     }
     if (mode == QStringLiteral("FT4"))
     {
-        return ft8::Mode::FT4;
+        return ft8multi::Mode::FT4;
     }
     return std::nullopt;
 }
 
-qint64 ftStandardFrequency(const Band& band, ft8::Mode mode)
+qint64 ftStandardFrequency(const Band& band, ft8multi::Mode mode)
 {
     struct Frequencies
     {
@@ -151,64 +155,69 @@ qint64 ftStandardFrequency(const Band& band, ft8::Mode mode)
     {
         if (band.id == QLatin1String(entry.bandId))
         {
-            return mode == ft8::Mode::FT4 ? entry.ft4 : entry.ft8;
+            return mode == ft8multi::Mode::FT4 ? entry.ft4 : entry.ft8;
         }
     }
     return 0;
 }
 
-QString ftModeName(ft8::Mode mode)
+QString ftModeName(ft8multi::Mode mode)
 {
-    return mode == ft8::Mode::FT4 ? QStringLiteral("FT4") : QStringLiteral("FT8");
+    return mode == ft8multi::Mode::FT4 ? QStringLiteral("FT4") : QStringLiteral("FT8");
 }
 
-QString ftAutoName(ft8::AutoMode automatic)
+QString ftAutoName(ft8multi::AutoMode automatic)
 {
     switch (automatic)
     {
-    case ft8::AutoMode::CallCQ: return QStringLiteral("call-cq");
-    case ft8::AutoMode::AnswerCQ: return QStringLiteral("answer-cq");
-    case ft8::AutoMode::Off: return QStringLiteral("off");
+    case ft8multi::AutoMode::CallCQ: return QStringLiteral("call-cq");
+    case ft8multi::AutoMode::AnswerCQ: return QStringLiteral("answer-cq");
+    case ft8multi::AutoMode::Off: return QStringLiteral("off");
     }
     return {};
 }
 
-QString ftStateName(ft8::State state)
+QString ftStateName(ft8multi::State state)
 {
     switch (state)
     {
-    case ft8::State::Receiving: return QStringLiteral("receiving");
-    case ft8::State::CallingCQ: return QStringLiteral("calling-cq");
-    case ft8::State::WaitingForReport: return QStringLiteral("report");
-    case ft8::State::WaitingForRogerReport: return QStringLiteral("roger-report");
-    case ft8::State::WaitingForAcknowledgment: return QStringLiteral("acknowledgment");
-    case ft8::State::Closing: return QStringLiteral("closing");
-    case ft8::State::SendingFreeText: return QStringLiteral("free-text");
+    case ft8multi::State::Receiving: return QStringLiteral("receiving");
+    case ft8multi::State::CallingCQ: return QStringLiteral("calling-cq");
+    case ft8multi::State::WaitingForReport: return QStringLiteral("report");
+    case ft8multi::State::WaitingForRogerReport: return QStringLiteral("roger-report");
+    case ft8multi::State::WaitingForAcknowledgment: return QStringLiteral("acknowledgment");
+    case ft8multi::State::Closing: return QStringLiteral("closing");
+    case ft8multi::State::SendingFreeText: return QStringLiteral("free-text");
     }
     return {};
 }
 
-QString ftOutcomeName(ft8::Outcome outcome)
+QString ftOutcomeName(ft8multi::Outcome outcome)
 {
     switch (outcome)
     {
-    case ft8::Outcome::Completed: return QStringLiteral("completed");
-    case ft8::Outcome::Aborted: return QStringLiteral("aborted");
-    case ft8::Outcome::Timeout: return QStringLiteral("timeout");
-    case ft8::Outcome::RadioError: return QStringLiteral("radio-error");
-    case ft8::Outcome::ClockChanged: return QStringLiteral("clock-changed");
+    case ft8multi::Outcome::Completed: return QStringLiteral("completed");
+    case ft8multi::Outcome::Aborted: return QStringLiteral("aborted");
+    case ft8multi::Outcome::Timeout: return QStringLiteral("timeout");
+    case ft8multi::Outcome::RadioError: return QStringLiteral("radio-error");
+    case ft8multi::Outcome::ClockChanged: return QStringLiteral("clock-changed");
     }
     return {};
 }
 
-qint64 utcMilliseconds(ft8::Time utc)
+qint64 utcMilliseconds(ft8multi::Time utc)
 {
     return std::chrono::floor<std::chrono::milliseconds>(utc.time_since_epoch()).count();
 }
 
-int ftMaxTxOffset(ft8::Mode mode)
+int ftMaxTxOffset(ft8multi::Mode mode)
 {
-    return mode == ft8::Mode::FT4 ? 3930 : 3950;
+    return mode == ft8multi::Mode::FT4 ? 3930 : 3950;
+}
+
+int ftParallelQsoLimit(int baseHz)
+{
+    return 1 + std::max(0, ftParallelTxUpperHz - ftSignalMarginHz - baseHz) / ft8multi::qso_spacing_hz;
 }
 
 QString qrzKeyPath()
@@ -384,7 +393,10 @@ public:
             m_ftConfig.callsign.clear();
             m_ftConfig.locator.clear();
         }
-        m_ftConfig.tx_hz = std::clamp(m_settings.value(QStringLiteral("ft/tx_hz"), 1500).toInt(), 200, 3950);
+        m_ftConfig.tx_hz = std::clamp(m_settings.value(QStringLiteral("ft/tx_hz"), 1500).toInt(),
+                                     ftMinTxOffset, ftMaxTxOffset(ft8multi::Mode::FT8));
+        m_ftConfig.max_parallel_qsos = std::clamp(m_settings.value(QStringLiteral("ft/max_parallel_qsos"), 1).toInt(),
+                                                1, ftParallelQsoLimit(m_ftConfig.tx_hz));
         m_ftLevel = std::clamp(m_settings.value(QStringLiteral("ft/tx_level"), 25).toInt(), 1, 100);
         m_mainControl->setFtTxLevel(m_ftLevel);
         m_ftConfig.ptt_lead_ms = pttLeadMs;
@@ -395,7 +407,7 @@ public:
         m_ftPoll.setInterval(5);
         m_ftPoll.setTimerType(Qt::PreciseTimer);
         connect(&m_ftPoll, &QTimer::timeout, this, &Backend::pollFt);
-        qRegisterMetaType<ft8::RadioReport>();
+        qRegisterMetaType<ft8multi::RadioReport>();
 
         m_mainControl->moveToThread(&m_mainThread);
         connect(&m_mainThread, &QThread::finished, m_mainControl, &QObject::deleteLater);
@@ -939,7 +951,7 @@ private:
         return m_ft && ftStationConfigured() && m_ftDemodulating && m_mainConfirmed &&
             m_txReady && !m_rxPaused && !m_clientPttId && !streamTxBusy() &&
             !m_ftRadio && m_active && m_active == m_desired && m_active->id != QStringLiteral("cb") &&
-            m_mainHz >= m_active->lowHz && m_mainHz + ftTxOffset() + 70 <= m_active->highHz;
+            m_mainHz >= m_active->lowHz && m_mainHz + ftTxOffset() + ftSignalMarginHz <= m_active->highHz;
     }
 
     int ftTxOffset() const
@@ -949,11 +961,19 @@ private:
 
     void sendFtState()
     {
-        const auto now = ft8::Time::clock::now();
+        const auto now = ft8multi::Time::clock::now();
         const bool sending = m_ftRadio && m_ftRadio->started;
         const bool armed = m_ftArmed && m_ftTxAuthorized;
         const auto* timing = m_ftTxTiming && armed && !sending && (!m_ftRadio || !m_ftRadio->cancelled)
             ? &*m_ftTxTiming : nullptr;
+        QJsonArray activeQsos;
+        for (const auto& qso : m_ftActiveQsos)
+        {
+            activeQsos.append(QJsonObject{{QStringLiteral("peer"), QString::fromStdString(qso.peer)},
+                                          {QStringLiteral("state"), ftStateName(qso.state)},
+                                          {QStringLiteral("tx_hz"), qso.tx_hz},
+                                          {QStringLiteral("retries"), static_cast<int>(qso.retries)}});
+        }
         m_ftStateSent = std::chrono::steady_clock::now();
         send({{QStringLiteral("type"), QStringLiteral("ft-state")},
               {QStringLiteral("mode"), m_ftMode ? ftModeName(*m_ftMode) : QStringLiteral("off")},
@@ -963,7 +983,7 @@ private:
               {QStringLiteral("tx_ready"), ftCanTransmit()},
               {QStringLiteral("armed"), armed},
               {QStringLiteral("sending"), sending},
-              {QStringLiteral("busy"), m_ftState != ft8::State::Receiving || m_ftRadio.has_value()},
+              {QStringLiteral("busy"), m_ftState != ft8multi::State::Receiving || !m_ftActiveQsos.empty() || m_ftRadio.has_value()},
               {QStringLiteral("state"), ftStateName(m_ftState)},
               {QStringLiteral("auto"), ftAutoName(m_ftAuto)},
               {QStringLiteral("peer"), m_ftPeer},
@@ -972,11 +992,13 @@ private:
               {QStringLiteral("locator"), QString::fromStdString(m_ftConfig.locator)},
               {QStringLiteral("tx_hz"), ftTxOffset()},
               {QStringLiteral("tx_level"), m_ftLevel},
+              {QStringLiteral("max_parallel_qsos"), m_ftConfig.max_parallel_qsos},
+              {QStringLiteral("active_qsos"), activeQsos},
               {QStringLiteral("receive_revision"), static_cast<qint64>(m_ftReceiveRevision)},
               {QStringLiteral("utc_ms"), utcMilliseconds(now)},
               {QStringLiteral("next_tx_ms"), timing ? QJsonValue(utcMilliseconds(timing->audio_start)) : QJsonValue()},
               {QStringLiteral("next_tx_planned"), timing && timing->planned},
-              {QStringLiteral("slot_ms"), m_ftMode ? static_cast<int>(ft8::slot_duration(*m_ftMode).count()) : 0}});
+              {QStringLiteral("slot_ms"), m_ftMode ? static_cast<int>(ft8multi::slot_duration(*m_ftMode).count()) : 0}});
     }
 
     void setVoiceEffectsForFt()
@@ -1030,7 +1052,7 @@ private:
         ftReply(request, true);
     }
 
-    void setFtMode(std::optional<ft8::Mode> mode)
+    void setFtMode(std::optional<ft8multi::Mode> mode)
     {
         stopFt();
         const bool bypassChanged = m_ftMode.has_value() != mode.has_value();
@@ -1479,13 +1501,14 @@ private:
         m_sstvUpload.reset();
     }
 
-    bool saveFtStation(const ft8::Config& config, int level)
+    bool saveFtStation(const ft8multi::Config& config, int level)
     {
         const QSettings::SettingsMap fields{
             {QStringLiteral("ft/callsign"), QString::fromStdString(config.callsign)},
             {QStringLiteral("ft/locator"), QString::fromStdString(config.locator)},
             {QStringLiteral("ft/tx_hz"), config.tx_hz},
             {QStringLiteral("ft/tx_level"), level},
+            {QStringLiteral("ft/max_parallel_qsos"), config.max_parallel_qsos},
         };
         QSettings settings;
         QSettings::SettingsMap previous;
@@ -1518,8 +1541,13 @@ private:
         auto config = m_ftConfig;
         config.callsign = request.value(QStringLiteral("callsign")).toString().trimmed().toUpper().toStdString();
         config.locator = request.value(QStringLiteral("locator")).toString().trimmed().toUpper().toStdString();
-        config.mode = m_ftMode.value_or(ft8::Mode::FT8);
+        const auto mode = m_ftMode.value_or(ft8multi::Mode::FT8);
         config.tx_hz = request.value(QStringLiteral("tx_hz")).toInt(-1);
+        const auto parallelQsos = request.value(QStringLiteral("max_parallel_qsos"));
+        if (!parallelQsos.isUndefined())
+        {
+            config.max_parallel_qsos = parallelQsos.toInt(-1);
+        }
         const int level = request.value(QStringLiteral("tx_level")).toInt(-1);
         if (config.callsign.empty() || config.locator.empty())
         {
@@ -1528,16 +1556,21 @@ private:
         }
         try
         {
-            config.validate();
-            if (config.tx_hz > ftMaxTxOffset(config.mode) || level < 1 || level > 100)
+            if (config.tx_hz < ftMinTxOffset || config.tx_hz > ftMaxTxOffset(mode) || level < 1 || level > 100)
             {
                 throw std::invalid_argument("Ungültiger TX-Offset oder TX-Pegel.");
             }
+            if (config.max_parallel_qsos < 1 || config.max_parallel_qsos > ftParallelQsoLimit(config.tx_hz))
+            {
+                throw std::invalid_argument("QSO-Anzahl oder TX-Offset für paralleles FT8 verringern.");
+            }
+            // Station settings keep the FT8 limit. startFt() uses one QSO for FT4.
+            config.validate();
             if (config.callsign != m_ftConfig.callsign)
             {
-                const auto cq = ft8::encode(config.mode, "CQ " + config.callsign + " " + config.locator.substr(0, 4),
-                                            config.tx_hz, config.callsign);
-                if (cq.message.kind != ft8::Kind::CQ || cq.message.source != config.callsign)
+                const auto cq = ft8multi::encode(mode, "CQ " + config.callsign + " " + config.locator.substr(0, 4),
+                                                 config.tx_hz, config.callsign);
+                if (cq.message.kind != ft8multi::Kind::CQ || cq.message.source != config.callsign)
                 {
                     throw std::invalid_argument("Rufzeichen kann nicht in einem CQ übertragen werden.");
                 }
@@ -1553,8 +1586,10 @@ private:
             ftReply(request, false, QStringLiteral("FT-Einstellungen konnten nicht gespeichert werden."));
             return;
         }
+        const bool parallelChanged = mode == ft8multi::Mode::FT8 &&
+            config.max_parallel_qsos != m_ftConfig.max_parallel_qsos;
         if (m_ft && (config.callsign != m_ftConfig.callsign || config.locator != m_ftConfig.locator ||
-                     config.tx_hz != ftTxOffset()))
+                     config.tx_hz != ftTxOffset() || parallelChanged))
         {
             stopFt();
         }
@@ -1569,7 +1604,7 @@ private:
     void handleFtCommand(const QString& operation, const QJsonObject& request)
     {
         m_ftLastCommand = std::chrono::steady_clock::now();
-        m_adifResumeAuto = ft8::AutoMode::Off;
+        m_adifResumeAuto = ft8multi::AutoMode::Off;
         if (operation == QStringLiteral("ft_qrz_key"))
         {
             configureQrzKey(request);
@@ -1585,9 +1620,9 @@ private:
             configureFt(request);
             return;
         }
-        using Type = ft8::Command::Type;
+        using Type = ft8multi::Command::Type;
         const auto submit = [&](bool queued) {
-            ftReply(request, queued, queued ? QString() : QStringLiteral("libft8 hat den Befehl nicht angenommen."));
+            ftReply(request, queued, queued ? QString() : QStringLiteral("libft8multi hat den Befehl nicht angenommen."));
         };
         if (operation == QStringLiteral("ft_abort"))
         {
@@ -1599,7 +1634,7 @@ private:
             ? request.value(QStringLiteral("auto")).toString() : QString();
         if (automatic == QStringLiteral("off"))
         {
-            submit(!m_ft || m_ft->command(ft8::Command(Type::SetAuto)));
+            submit(!m_ft || m_ft->command(ft8multi::Command(Type::SetAuto)));
             return;
         }
         if (!m_ftMode || !ftStationConfigured())
@@ -1620,8 +1655,8 @@ private:
         }
         if (automatic == QStringLiteral("call-cq") || automatic == QStringLiteral("answer-cq"))
         {
-            ft8::Command command(Type::SetAuto);
-            command.automatic = automatic == QStringLiteral("call-cq") ? ft8::AutoMode::CallCQ : ft8::AutoMode::AnswerCQ;
+            ft8multi::Command command(Type::SetAuto);
+            command.automatic = automatic == QStringLiteral("call-cq") ? ft8multi::AutoMode::CallCQ : ft8multi::AutoMode::AnswerCQ;
             submit(m_ft->command(command));
             return;
         }
@@ -1637,7 +1672,7 @@ private:
             ftReply(request, false, QStringLiteral("Ungültiger FT-Befehl."));
             return;
         }
-        ft8::Command command(startQso ? Type::StartQso : Type::CallCQ);
+        ft8multi::Command command(startQso ? Type::StartQso : Type::CallCQ);
         const auto requestedParity = request.value(QStringLiteral("parity"));
         if (!requestedParity.isUndefined())
         {
@@ -1682,9 +1717,9 @@ private:
     {
         if (m_ft)
         {
-            const bool waitingForContact = m_ftState == ft8::State::Receiving ||
-                (m_ftAuto == ft8::AutoMode::CallCQ && m_ftState == ft8::State::CallingCQ && m_ftPeer.isEmpty());
-            if (!waitingForContact || m_ftRadio ||
+            const bool waitingForContact = m_ftState == ft8multi::State::Receiving ||
+                (m_ftAuto == ft8multi::AutoMode::CallCQ && m_ftState == ft8multi::State::CallingCQ && m_ftPeer.isEmpty());
+            if (!waitingForContact || !m_ftActiveQsos.empty() || m_ftRadio ||
                 std::chrono::steady_clock::now() - m_ftLastCommand < std::chrono::seconds(1))
             {
                 m_adifTimer.start(adifRetryInterval);
@@ -1710,7 +1745,7 @@ private:
             return;
         }
 
-        // libft8 opens the log before locking its inode. Drain every writer
+        // libft8multi opens the log before locking its inode. Drain every writer
         // before replacing that inode so a late append cannot go to the old file.
         const auto automatic = m_ftAuto;
         stopFt();
@@ -1729,19 +1764,19 @@ private:
             }
             QMetaObject::invokeMethod(this, [this, result, error] {
                 m_adifMaintenance = false;
-                const auto automatic = std::exchange(m_adifResumeAuto, ft8::AutoMode::Off);
+                const auto automatic = std::exchange(m_adifResumeAuto, ft8multi::AutoMode::Off);
                 if (!error.isEmpty())
                 {
                     reportAdifRetentionError(error);
                 }
                 m_adifTimer.start(result == kmcontrol::AdifRetention::Busy ? adifRetryInterval : adifCheckInterval);
                 startFt();
-                if (automatic != ft8::AutoMode::Off && m_ft && ftCanTransmit())
+                if (automatic != ft8multi::AutoMode::Off && m_ft && ftCanTransmit())
                 {
                     maybeArmFt();
                     if (m_ftTxAuthorized)
                     {
-                        ft8::Command command(ft8::Command::Type::SetAuto);
+                        ft8multi::Command command(ft8multi::Command::Type::SetAuto);
                         command.automatic = automatic;
                         m_ft->command(std::move(command));
                     }
@@ -1762,8 +1797,12 @@ private:
             auto config = m_ftConfig;
             config.mode = *m_ftMode;
             config.tx_hz = ftTxOffset();
+            if (config.mode == ft8multi::Mode::FT4)
+            {
+                config.max_parallel_qsos = 1;
+            }
             config.dial_frequency_hz = m_mainHz;
-            m_ft = std::make_unique<ft8::Transceiver>(std::move(config));
+            m_ft = std::make_unique<ft8multi::Transceiver>(std::move(config));
         }
         catch (const std::exception& error)
         {
@@ -1773,7 +1812,7 @@ private:
 
     void stopFt()
     {
-        m_adifResumeAuto = ft8::AutoMode::Off;
+        m_adifResumeAuto = ft8multi::AutoMode::Off;
         m_ftTxAuthorized = false;
         m_ftDisarmRequest = 0;
         cancelFtRadio();
@@ -1783,40 +1822,41 @@ private:
             m_ft->stop();
             for (const auto& action : m_ft->take_radio_actions())
             {
-                if (action.type == ft8::RadioAction::Type::Cancel)
+                if (action.type == ft8multi::RadioAction::Type::Cancel)
                 {
                     cancelFtRadio();
                 }
             }
             for (const auto& event : m_ft->take_events())
             {
-                if (event.type >= ft8::Event::Type::LogSaved && event.type <= ft8::Event::Type::QrzError)
+                if (event.type >= ft8multi::Event::Type::LogSaved && event.type <= ft8multi::Event::Type::QrzError)
                 {
                     handleFtEvent(event);
                 }
             }
             // Destruction can wait for an outstanding QRZ upload.
-            m_ftCleanup.start([radio = std::shared_ptr<ft8::Transceiver>(std::move(m_ft))]() mutable {
+            m_ftCleanup.start([radio = std::shared_ptr<ft8multi::Transceiver>(std::move(m_ft))]() mutable {
                 radio.reset();
             });
         }
         m_ftDecodes.clear();
         m_ftAudioRejectionLogged = false;
         m_ftArmed = false;
-        m_ftAuto = ft8::AutoMode::Off;
-        m_ftState = ft8::State::Receiving;
+        m_ftAuto = ft8multi::AutoMode::Off;
+        m_ftState = ft8multi::State::Receiving;
         m_ftTxTiming.reset();
         m_ftPeer.clear();
         m_ftRetries = 0;
+        m_ftActiveQsos.clear();
     }
 
     bool disarmFt()
     {
         m_ftTxAuthorized = m_ftArmed = false;
-        m_ftAuto = ft8::AutoMode::Off;
+        m_ftAuto = ft8multi::AutoMode::Off;
         m_ftTxTiming.reset();
         cancelFtRadio();
-        ft8::Command command(ft8::Command::Type::DisarmTx);
+        ft8multi::Command command(ft8multi::Command::Type::DisarmTx);
         // Wait for the scheduler to cancel its old TX actions before rearming.
         command.request_id = m_ftDisarmRequest = ++m_ftNextRequest;
         return m_ft->command(command);
@@ -1826,7 +1866,7 @@ private:
     {
         if (!m_ftTxAuthorized && !m_ftArmed && !m_ftDisarmRequest && ftCanTransmit())
         {
-            m_ftTxAuthorized = m_ft->command(ft8::Command(ft8::Command::Type::ArmTx));
+            m_ftTxAuthorized = m_ft->command(ft8multi::Command(ft8multi::Command::Type::ArmTx));
         }
     }
 
@@ -1839,9 +1879,9 @@ private:
         }
     }
 
-    void handleFtRadio(const ft8::RadioAction& action)
+    void handleFtRadio(const ft8multi::RadioAction& action)
     {
-        using Type = ft8::RadioAction::Type;
+        using Type = ft8multi::RadioAction::Type;
         const auto& playback = action.tx;
         if (action.type == Type::Cancel)
         {
@@ -1855,12 +1895,16 @@ private:
         {
             return;
         }
-        if (!ftCanTransmit() || playback.mode != *m_ftMode ||
-            !std::isfinite(playback.frequency_hz) || playback.frequency_hz < 200 ||
-            playback.frequency_hz > ftMaxTxOffset(playback.mode) ||
-            m_mainHz + playback.frequency_hz + 70 > m_active->highHz)
+        const int maxOffset = playback.mode == ft8multi::Mode::FT8 && m_ftConfig.max_parallel_qsos > 1
+            ? ftParallelTxUpperHz - ftSignalMarginHz : ftMaxTxOffset(playback.mode);
+        if (!ftCanTransmit() || playback.mode != *m_ftMode || playback.streams.empty() ||
+            std::ranges::any_of(playback.streams, [&](const ft8multi::TxStream& stream) {
+                return !std::isfinite(stream.frequency_hz) || stream.frequency_hz < ftMinTxOffset ||
+                    stream.frequency_hz > maxOffset ||
+                    m_mainHz + static_cast<double>(stream.frequency_hz) + ftSignalMarginHz > m_active->highHz;
+            }))
         {
-            m_ft->report_radio({playback.id, ft8::RadioReport::Status::Failed, {}, "MAIN ist nicht sendebereit."});
+            m_ft->report_radio({playback.id, ft8multi::RadioReport::Status::Failed, {}, "MAIN ist nicht sendebereit."});
             return;
         }
         const auto token = ++m_ftNextTxToken;
@@ -1872,7 +1916,7 @@ private:
         sendFtState();
     }
 
-    void reportFtRadio(quint64 session, quint64 token, const ft8::RadioReport& report)
+    void reportFtRadio(quint64 session, quint64 token, const ft8multi::RadioReport& report)
     {
         if (session != m_mainSession || !m_ftRadio || m_ftRadio->token != token || m_ftRadio->id != report.id)
         {
@@ -1884,12 +1928,12 @@ private:
             {
                 disarmFt();
             }
-            else if (report.status == ft8::RadioReport::Status::Failed)
+            else if (report.status == ft8multi::RadioReport::Status::Failed)
             {
                 m_ftTxAuthorized = false;
             }
         }
-        if (report.status == ft8::RadioReport::Status::Started)
+        if (report.status == ft8multi::RadioReport::Status::Started)
         {
             m_ftRadio->started = !m_ftRadio->cancelled;
         }
@@ -1908,9 +1952,9 @@ private:
               {QStringLiteral("peer"), peer}, {QStringLiteral("outcome"), outcome}});
     }
 
-    void handleFtEvent(const ft8::Event& event)
+    void handleFtEvent(const ft8multi::Event& event)
     {
-        using Type = ft8::Event::Type;
+        using Type = ft8multi::Event::Type;
         switch (event.type)
         {
         case Type::Rx:
@@ -1927,7 +1971,7 @@ private:
                             {QStringLiteral("source"), QString::fromStdString(message.source)},
                             {QStringLiteral("destination"), QString::fromStdString(message.destination)},
                             {QStringLiteral("value"), QString::fromStdString(message.value)},
-                            {QStringLiteral("cq"), message.kind == ft8::Kind::CQ}};
+                            {QStringLiteral("cq"), message.kind == ft8multi::Kind::CQ}};
             if (event.rx)
             {
                 const auto id = ++m_ftNextDecodeId;
@@ -1954,9 +1998,10 @@ private:
                 m_ftTxAuthorized = false;
             }
             m_ftArmed = event.armed && m_ftTxAuthorized;
-            m_ftAuto = m_ftTxAuthorized ? event.automatic : ft8::AutoMode::Off;
+            m_ftAuto = m_ftTxAuthorized ? event.automatic : ft8multi::AutoMode::Off;
             m_ftPeer = QString::fromStdString(event.peer);
             m_ftRetries = event.retries;
+            m_ftActiveQsos = event.active_qsos;
             sendFtState();
             break;
         case Type::Finished:
@@ -2082,7 +2127,7 @@ private:
             {
                 const auto mode = request.value(QStringLiteral("mode")).toString(QStringLiteral("hold"));
                 if (!m_txReady || m_rxPaused || m_clientPttId || m_ftRadio || streamTxBusy() ||
-                    m_ftState != ft8::State::Receiving || m_ftAuto != ft8::AutoMode::Off)
+                    m_ftState != ft8multi::State::Receiving || m_ftAuto != ft8multi::AutoMode::Off)
                 {
                     return;
                 }
@@ -2598,7 +2643,7 @@ private:
         // Anchor the sample count at the end of the newest complete block in this
         // TCP read. Older blocks in the same read already spent time in the queue.
         const auto steadyBefore = std::chrono::steady_clock::now();
-        const auto received = ft8::Time::clock::now();
+        const auto received = ft8multi::Time::clock::now();
         const auto steadyAfter = std::chrono::steady_clock::now();
         const auto clockReadTime = steadyAfter - steadyBefore;
         int completeBytes = 0;
@@ -2714,7 +2759,7 @@ private:
         }, Qt::QueuedConnection);
     }
 
-    void samples(const char* data, int length, quint64 firstIq, ft8::Time received, qint64 endAudioSample)
+    void samples(const char* data, int length, quint64 firstIq, ft8multi::Time received, qint64 endAudioSample)
     {
         if (m_rxPaused || !m_active || !m_gui)
         {
@@ -2799,7 +2844,7 @@ private:
         const auto firstAudio = *sampleZero + static_cast<qint64>(firstIq / iqPerFtSample);
         m_ftPcm.resize(audio.size());
         std::transform(audio.begin(), audio.end(), m_ftPcm.begin(), [](float sample) {
-            return static_cast<ft8::Sample>(std::clamp(std::lround(sample * 32768), -32768L, 32767L));
+            return static_cast<ft8multi::Sample>(std::clamp(std::lround(sample * 32768), -32768L, 32767L));
         });
         const bool submitted = m_ft->submit_audio(firstAudio, m_ftPcm);
         if (!submitted && !m_ftAudioRejectionLogged)
@@ -2810,13 +2855,13 @@ private:
     }
 
     QSettings m_settings;
-    std::unique_ptr<ft8::Transceiver> m_ft;
+    std::unique_ptr<ft8multi::Transceiver> m_ft;
     QThreadPool m_ftCleanup;
     QTimer m_adifTimer;
     bool m_adifMaintenance = false;
-    ft8::AutoMode m_adifResumeAuto = ft8::AutoMode::Off;
+    ft8multi::AutoMode m_adifResumeAuto = ft8multi::AutoMode::Off;
     std::chrono::steady_clock::time_point m_ftLastCommand{};
-    std::vector<ft8::Sample> m_ftPcm;
+    std::vector<ft8multi::Sample> m_ftPcm;
     bool m_ftAudioRejectionLogged = false;
     struct FtRadio
     {
@@ -2825,22 +2870,23 @@ private:
         bool started = false;
         bool cancelled = false;
     };
-    ft8::Config m_ftConfig;
-    std::optional<ft8::Mode> m_ftMode;
+    ft8multi::Config m_ftConfig;
+    std::optional<ft8multi::Mode> m_ftMode;
     std::optional<FtRadio> m_ftRadio;
     QTimer m_ftPoll;
     std::chrono::steady_clock::time_point m_ftStateSent{};
-    std::optional<ft8::TxTiming> m_ftTxTiming;
-    std::deque<std::pair<quint64, ft8::Decode>> m_ftDecodes;
+    std::optional<ft8multi::TxTiming> m_ftTxTiming;
+    std::deque<std::pair<quint64, ft8multi::Decode>> m_ftDecodes;
     quint32 m_ftReceiveRevision = 0;
     quint64 m_ftNextDecodeId = 0;
     quint64 m_ftNextTxToken = 0;
     quint64 m_ftNextRequest = 0;
     quint64 m_ftDisarmRequest = 0;
-    ft8::State m_ftState = ft8::State::Receiving;
-    ft8::AutoMode m_ftAuto = ft8::AutoMode::Off;
+    ft8multi::State m_ftState = ft8multi::State::Receiving;
+    ft8multi::AutoMode m_ftAuto = ft8multi::AutoMode::Off;
     QString m_ftPeer;
     unsigned m_ftRetries = 0;
+    std::vector<ft8multi::QsoStatus> m_ftActiveQsos;
     bool m_ftArmed = false;
     bool m_ftTxAuthorized = false;
     int m_ftLevel = 25;

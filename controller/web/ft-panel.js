@@ -38,6 +38,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   const modeSelect = $('ft-mode');
   const callInput = $('ft-own-call'), gridInput = $('ft-own-grid');
   const offsetInput = $('ft8-audio-hz'), levelInput = $('ft8-level');
+  const parallelInput = $('ft-parallel-qsos'), parallelSetting = $('ft-parallel-qsos-setting');
   const paritySelect = $('ft8-parity');
   const settings = $('ft-settings');
   const auto = $('ft-auto');
@@ -49,7 +50,8 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   const qrzStatus = $('ft-qrz-status');
   const freeText = $('ft8-message');
   const stationInputs = [callInput, gridInput, offsetInput, levelInput];
-  const requiredInputs = [...stationInputs, freeText];
+  const settingsInputs = [...stationInputs, parallelInput];
+  const requiredInputs = [...settingsInputs, freeText];
 
   adifDownload.onclick = async event => {
     setMessage(adifDownloadError, '');
@@ -127,7 +129,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   }
   function saveSettings() {
     if (!settingsDirty || !radio.connected || !state.available || pending('ft_config')) return;
-    for (const input of stationInputs) input.setCustomValidity('');
+    for (const input of settingsInputs) input.setCustomValidity('');
     const callsign = callInput.value.trim().toUpperCase();
     const locator = gridInput.value.trim().toUpperCase();
     if (!settings.checkValidity() || !callsign || !locator) {
@@ -136,8 +138,9 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
       return;
     }
     settingsSubmitted = true;
-    request('ft_config', {callsign, locator, tx_hz: offsetInput.valueAsNumber, tx_level: levelInput.valueAsNumber},
-      settingsRevision);
+    const values = {callsign, locator, tx_hz: offsetInput.valueAsNumber, tx_level: levelInput.valueAsNumber};
+    if (state.mode === 'FT8') values.max_parallel_qsos = parallelInput.valueAsNumber;
+    request('ft_config', values, settingsRevision);
   }
   function restoreBrowserSettings() {
     if (!canUseControls() || state.configured !== false || settingsDirty || settingsSubmitted ||
@@ -366,14 +369,21 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     for (const input of stationInputs) {
       input.disabled = !radio.connected || !state.available;
     }
+    parallelSetting.hidden = state.mode !== 'FT8';
+    parallelInput.disabled = parallelSetting.hidden || !radio.connected || !state.available;
     const replyDisabled = !control || pending('ft_start_qso');
     for (const log of [ft8Log, ftOwnLog]) {
       for (const line of log.lines) {
         if (line.tagName === 'BUTTON') line.disabled = replyDisabled;
       }
     }
-    const qso = [state.peer, translate(stateLabels[state.state]),
-      state.retries ? translate('Wiederholungen {count}', {count: state.retries}) : ''].filter(Boolean).join(' · ');
+    const parallel = state.mode === 'FT8' && state.max_parallel_qsos > 1 && state.active_qsos?.length;
+    const contacts = parallel ? state.active_qsos : [state];
+    const qso = contacts.map(contact => [contact.peer,
+      parallel ? `${contact.tx_hz} Hz` : '',
+      translate(stateLabels[contact.state]),
+      contact.retries ? translate('Wiederholungen {count}', {count: contact.retries}) : ''
+    ].filter(Boolean).join(' · ')).join(' | ');
     $('ft-contact').hidden = !qso && !state.next_tx_ms;
     $('ft-qso-status').textContent = qso;
     const status = $('ft8-status');
@@ -391,7 +401,8 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     gridInput.value = state.locator || preferences.ftOwnGrid || '';
     offsetInput.value = saved ? state.tx_hz : Math.max(200, Math.min(Number(offsetInput.max), Number(preferences.ftAudioHz) || 1500));
     levelInput.value = saved ? state.tx_level : preferences.ftTxLevel ?? 25;
-    for (const input of stationInputs) input.setCustomValidity('');
+    parallelInput.value = state.max_parallel_qsos ?? 1;
+    for (const input of settingsInputs) input.setCustomValidity('');
   }
 
   function update(next) {

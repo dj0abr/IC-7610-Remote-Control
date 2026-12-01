@@ -18,13 +18,13 @@ constexpr auto latchTimeout = 5min;
 constexpr auto streamLease = 1s;
 constexpr auto streamStartTimeout = 4s;
 static_assert(kmcontrol::rtty::tx_sample_rate == icom::txAudioRate);
-using RadioStatus = ft8::RadioReport::Status;
+using RadioStatus = ft8multi::RadioReport::Status;
 
-std::vector<float> resampleFtAudio(std::span<const ft8::Sample> wave)
+std::vector<float> resampleFtAudio(std::span<const ft8multi::Sample> wave)
 {
     constexpr int inputCount = 3;
     constexpr int outputCount = 4;
-    static_assert(ft8::sample_rate * outputCount == icom::txAudioRate * inputCount);
+    static_assert(ft8multi::sample_rate * outputCount == icom::txAudioRate * inputCount);
     using Resampler = std::unique_ptr<std::remove_pointer_t<rresamp_rrrf>, decltype(&rresamp_rrrf_destroy)>;
     const Resampler resampler(rresamp_rrrf_create_kaiser(outputCount, inputCount, 16, 0.48f, 80.0f),
                               rresamp_rrrf_destroy);
@@ -527,7 +527,7 @@ void MainControl::updateTxMeters(Clock::time_point now, std::chrono::millisecond
 }
 
 void MainControl::scheduleDigitalTx(quint64 session, quint64 token, qint64 dialHz,
-                                    ft8::Playback playback)
+                                    ft8multi::Playback playback)
 {
     if (session != m_session || !m_timer->isActive() || m_digitalTx || m_ownedTx || !m_radio ||
         !playback.frame || playback.frame->samples.empty() || m_cancelDigitalId.load() == token)
@@ -537,8 +537,9 @@ void MainControl::scheduleDigitalTx(quint64 session, quint64 token, qint64 dialH
     }
     try
     {
+        // The frame already contains the sum of all FT8 streams for this slot.
         auto pcm = resampleFtAudio(playback.frame->samples);
-        const auto utc = ft8::Time::clock::now();
+        const auto utc = ft8multi::Time::clock::now();
         const auto steady = Clock::now();
         const auto packetAt = steady + (playback.audio_start - utc) - icom::txAudioBuffer;
         const auto deadline = steady + (playback.ptt_deadline - utc);
@@ -576,7 +577,7 @@ bool MainControl::processDigitalTx(Clock::time_point now, bool settingWritePendi
         finishDigitalTx(RadioStatus::Failed, cancelled() ? "FT-TX abgebrochen." : "PTT-Zeitlimit erreicht.");
         return true;
     }
-    const auto utc = ft8::Time::clock::now();
+    const auto utc = ft8multi::Time::clock::now();
     const auto offset = (job.playback.ptt_deadline - utc) - (job.deadline - now);
     if (offset < -150ms || offset > 150ms)
     {
@@ -655,22 +656,22 @@ bool MainControl::processDigitalTx(Clock::time_point now, bool settingWritePendi
     }
     if (now >= m_nextAudio)
     {
-        ft8::Time firstAudio{};
+        ft8multi::Time firstAudio{};
         if (!job.started)
         {
-            firstAudio = ft8::Time::clock::now() + icom::txAudioBuffer;
+            firstAudio = ft8multi::Time::clock::now() + icom::txAudioBuffer;
             if (firstAudio < job.playback.audio_start)
             {
                 m_nextAudio = now + (job.playback.audio_start - firstAudio);
                 return true;
             }
-            const auto prefix = ft8::playback_offset(job.playback, firstAudio);
+            const auto prefix = ft8multi::playback_offset(job.playback, firstAudio);
             if (!prefix)
             {
                 finishDigitalTx(RadioStatus::Failed, "FT-Audio konnte nicht rechtzeitig beginnen.");
                 return true;
             }
-            job.position = (*prefix * icom::txAudioRate + ft8::sample_rate - 1) / ft8::sample_rate;
+            job.position = (*prefix * icom::txAudioRate + ft8multi::sample_rate - 1) / ft8multi::sample_rate;
             m_nextAudio = now;
         }
         else if (now - m_nextAudio > 75ms)

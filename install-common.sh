@@ -14,7 +14,8 @@ usage() {
 
 KMCONTROL_LISTEN_IP legt die lokale IPv4-Adresse für Bridge oder WebGUI fest.
 KMCONTROL_PI_HOST gibt bei der separaten Controller-Installation die Adresse des Bridge-Pi vor.
-LIBFT8_ROOT oder LIBFT8_SOURCE_DIR übersteuern den automatischen libft8-Build.
+LIBFT8MULTI_ROOT wählt eine vorhandene libft8multi-Installation.
+LIBFT8MULTI_SOURCE_DIR wählt den libft8multi-Quellbaum für den automatischen Build.
 EOF
 }
 
@@ -141,32 +142,34 @@ build_bridge() {
     make -C "$build_dir"
 }
 
-build_controller() {
-    local source=${LIBFT8_SOURCE_DIR:-}
-    local prefix=${LIBFT8_ROOT:-}
-    # 0.3.1, the revision tested with this controller on the Raspberry Pi.
-    local revision=e281d1a411f0980a914c9e0b9fd097f4c0d17500
-    if [[ -n $prefix ]]; then
-        prefix=$(realpath -e -- "$prefix")
-    else
-        if [[ -n $source ]]; then
-            source=$(realpath -e -- "$source")
-            [[ -f $source/include/libft8/libft8.hpp ]] || fail 'LIBFT8_SOURCE_DIR enthält keinen libft8-Quellbaum.'
+find_ft8multi() {
+    if [[ -n $ft8multi_prefix ]]; then
+        ft8multi_prefix=$(realpath -e -- "$ft8multi_prefix") || fail 'LIBFT8MULTI_ROOT ist nicht erreichbar.'
+        return
+    fi
+    if [[ -z $ft8multi_source ]]; then
+        if [[ -f $project_dir/../libft8multi/include/libft8multi/libft8multi.hpp ]]; then
+            ft8multi_source=$project_dir/../libft8multi
         else
-            source=$work_dir/libft8-source
-            printf '%s\n' 'Lade libft8 0.3.1 von GitHub.'
-            git init --quiet "$source"
-            git -C "$source" fetch --quiet --depth=1 https://github.com/dj0abr/libft8.git "$revision"
-            git -C "$source" checkout --quiet --detach "$revision"
+            ft8multi_source=$project_dir/../../ft8/libft8multi
         fi
-        prefix=$work_dir/libft8-install
-        cmake -S "$source" -B "$work_dir/libft8-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-        cmake --build "$work_dir/libft8-build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
-        cmake --install "$work_dir/libft8-build" --prefix "$prefix"
+    fi
+    [[ -f $ft8multi_source/include/libft8multi/libft8multi.hpp ]] ||
+        fail 'libft8multi-Quellbaum fehlt. Setze LIBFT8MULTI_SOURCE_DIR oder LIBFT8MULTI_ROOT.'
+    ft8multi_source=$(realpath -e -- "$ft8multi_source")
+}
+
+build_controller() {
+    local prefix=$ft8multi_prefix
+    if [[ -z $prefix ]]; then
+        prefix=$work_dir/libft8multi-install
+        cmake -S "$ft8multi_source" -B "$work_dir/libft8multi-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+        cmake --build "$work_dir/libft8multi-build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+        cmake --install "$work_dir/libft8multi-build" --prefix "$prefix"
     fi
 
     cmake -S "$project_dir/controller" -B "$work_dir/controller-build" \
-        -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLIQUID_ROOT="${LIQUID_ROOT:-/usr}" -Dlibft8_ROOT="$prefix"
+        -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLIQUID_ROOT="${LIQUID_ROOT:-/usr}" -Dlibft8multi_ROOT="$prefix"
     cmake --build "$work_dir/controller-build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-1}"
 }
 
@@ -286,6 +289,11 @@ wait_for_bridge() {
     fail "Die I/Q-Bridge lauscht nicht unter $listen_ip:50010. Prüfe journalctl -u $bridge_unit."
 }
 
+if (( want_controller )); then
+    ft8multi_prefix=${LIBFT8MULTI_ROOT:-}
+    ft8multi_source=${LIBFT8MULTI_SOURCE_DIR:-}
+    find_ft8multi
+fi
 install_packages
 listen_ip=${KMCONTROL_LISTEN_IP:-$(local_ipv4)}
 if [[ -z $listen_ip ]]; then

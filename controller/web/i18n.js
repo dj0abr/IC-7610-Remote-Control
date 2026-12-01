@@ -150,6 +150,7 @@ const english = {
   'Noch keine passenden Nachrichten': 'No matching messages yet',
   'USB-Wasserfall von 0 bis 4 kHz': 'USB waterfall from 0 to 4 kHz',
   'Eigenes Rufzeichen': 'Own callsign',
+  'Parallele FT8-QSOs': 'Parallel FT8 QSOs',
   'TX-Pegel (%)': 'TX level (%)',
   'Auto-Modus': 'Auto mode',
   'CQ rufen': 'Call CQ',
@@ -258,10 +259,11 @@ const english = {
   'Unbekannte FT-Betriebsart.': 'Unknown FT mode.',
   'Betriebsart kann während TX nicht geändert werden.': 'The mode cannot be changed during TX.',
   'Ungültiger TX-Offset oder TX-Pegel.': 'Invalid TX offset or level.',
+  'QSO-Anzahl oder TX-Offset für paralleles FT8 verringern.': 'Reduce the QSO limit or TX offset for parallel FT8.',
   'Rufzeichen kann nicht in einem CQ übertragen werden.': 'The callsign cannot be sent in a CQ message.',
   'FT-Einstellungen konnten nicht gespeichert werden.': 'Could not save the FT settings.',
   'FT-Empfang ist nicht bereit.': 'FT reception is not ready.',
-  'libft8 hat den Befehl nicht angenommen.': 'libft8 rejected the command.',
+  'libft8multi hat den Befehl nicht angenommen.': 'libft8multi rejected the command.',
   'TX ist belegt oder MAIN ist nicht sendebereit.': 'TX is busy or MAIN is not ready to transmit.',
   'Ungültiger FT-Befehl.': 'Invalid FT command.',
   'Ungültige Slotparität.': 'Invalid slot parity.',
@@ -366,7 +368,7 @@ const english = {
 };
 
 const german = {
-  // libft8 diagnostics start out in English.
+  // libft8multi diagnostics start out in English.
   'Invalid hashed callsign': 'Ungültiges gehashtes Rufzeichen',
   'A standard FT4/FT8 QSO requires one standard callsign': 'Ein Standard-FT4/FT8-QSO erfordert ein Standardrufzeichen',
   'Invalid mode': 'Ungültige Betriebsart',
@@ -382,6 +384,9 @@ const german = {
   'Mode changed': 'Betriebsart gewechselt',
   'TX offset out of range': 'TX-Offset außerhalb des gültigen Bereichs',
   'TX offset is locked during a QSO or transmission': 'Der TX-Offset ist während eines QSOs oder einer Aussendung gesperrt',
+  'Parallel QSOs must use the same TX parity': 'Parallele QSOs müssen dieselbe TX-Slotparität verwenden',
+  'A QSO with this station is already active': 'Mit dieser Station läuft bereits ein QSO',
+  'No TX offset available': 'Kein freier TX-Offset verfügbar',
   'Dial frequency is locked during a QSO or transmission': 'Die Dial-Frequenz ist während eines QSOs oder einer Aussendung gesperrt',
   'TX parity must be 0 or 1': 'Die TX-Slotparität muss 0 oder 1 sein',
   'Invalid QSO partner': 'Ungültiger QSO-Partner',

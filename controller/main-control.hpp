@@ -4,7 +4,7 @@
 #include "rtty/rtty.hpp"
 #include "sstv/sstv.hpp"
 
-#include <libft8/libft8.hpp>
+#include <libft8multi/libft8multi.hpp>
 #include <QMetaType>
 
 #include <QByteArray>
@@ -22,7 +22,7 @@
 #include <variant>
 #include <vector>
 
-Q_DECLARE_METATYPE(ft8::RadioReport)
+Q_DECLARE_METATYPE(ft8multi::RadioReport)
 
 class MainControl : public QObject
 {
@@ -42,7 +42,7 @@ public:
                       StreamEncoder encoder);
     std::optional<std::string> writeRttyTx(quint64 session, quint32 id, std::string_view text, bool finish);
     void controlStreamTx(quint64 session, quint32 id, bool stop);
-    void scheduleDigitalTx(quint64 session, quint64 token, qint64 dialHz, ft8::Playback playback);
+    void scheduleDigitalTx(quint64 session, quint64 token, qint64 dialHz, ft8multi::Playback playback);
     void setFtTxLevel(int level) { m_ftTxLevel.store(level); }
     void cancelDigitalTx(quint64 id) { m_cancelDigitalId.store(id); }
 
@@ -65,7 +65,7 @@ signals:
     void txChanged(quint64 session, const QString& phase, bool ready, const QString& text);
     void streamTxChanged(quint64 session, quint32 id, bool sstv, bool sending, const QString& error);
     void sstvTxProgress(quint64 session, quint32 id, unsigned row);
-    void digitalTxReported(quint64 session, quint64 token, const ft8::RadioReport& report);
+    void digitalTxReported(quint64 session, quint64 token, const ft8multi::RadioReport& report);
 
 private:
     struct TuneRequest
@@ -99,7 +99,7 @@ private:
     {
         quint64 token;
         qint64 dialHz;
-        ft8::Playback playback;
+        ft8multi::Playback playback;
         Clock::time_point packetAt;
         Clock::time_point deadline;
         std::vector<float> pcm;
@@ -108,7 +108,7 @@ private:
         bool started = false;
     };
     bool processDigitalTx(Clock::time_point now, bool settingWritePending);
-    void finishDigitalTx(ft8::RadioReport::Status status, std::string detail = {});
+    void finishDigitalTx(ft8multi::RadioReport::Status status, std::string detail = {});
 
     struct PttRequest
     {

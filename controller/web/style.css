@@ -630,6 +630,7 @@ button.ft-decode-line:disabled { opacity: 1; }
   min-width: 0;
 }
 .ft-qso label, #ft8-tx-form label { display: grid; gap: 3px; color: var(--muted); }
+.ft-qso label[hidden] { display: none; }
 .ft-qso input:not([type="checkbox"]), #ft8-tx-form input, .ft8-panel select {
   box-sizing: border-box;
   min-height: 26px;

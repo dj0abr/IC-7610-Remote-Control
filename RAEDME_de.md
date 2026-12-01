@@ -59,7 +59,7 @@ cd "$HOME/kmcontrol"
 
 Die Skripte installieren ihre Abhängigkeiten per `apt`. Der Controller unterstützt außerdem `dnf`, `pacman` und `zypper` auf Distributionen, deren Paketquellen die benötigten [Build-Abhängigkeiten](controller/README.md#backend-und-webgui) führen. Auf anderen Linux-Systemen verwendet der Installer die vorhandene Toolchain und Bibliotheken. Für die Systeminstallation verwendet er bei Bedarf `sudo`.
 
-Die Controller-Installer laden standardmäßig den festgelegten Stand von [libft8 0.3.1](https://github.com/dj0abr/libft8/tree/e281d1a411f0980a914c9e0b9fd097f4c0d17500) von GitHub und bauen ihn mit. `LIBFT8_SOURCE_DIR` wählt einen eigenen Quellbaum. `LIBFT8_ROOT` wählt eine vorhandene libft8-Installation ab Version 0.3.1. Die Bridge-Installer beziehen den FTDI-Treiber bei Bedarf direkt von FTDI. Optional zeigt `KMCONTROL_FTDI_ARCHIVE` auf ein vorhandenes ARMv8-Treiberarchiv.
+Die Controller-Installer bauen libft8multi aus einem lokalen Quellbaum. Sie suchen relativ zum Projektverzeichnis unter `../libft8multi` und `../../ft8/libft8multi`. `LIBFT8MULTI_SOURCE_DIR` wählt einen anderen Quellbaum. `LIBFT8MULTI_ROOT` wählt eine vorhandene libft8multi-Installation ab Version 0.3.2. Die Bridge-Installer beziehen den FTDI-Treiber bei Bedarf direkt von FTDI. Optional zeigt `KMCONTROL_FTDI_ARCHIVE` auf ein vorhandenes ARMv8-Treiberarchiv.
 
 Mit systemd richten die Installer die jeweiligen Dienste samt Autostart ein. Bei einer Controller-Installation fragen sie bei Bedarf nach den Netzwerk-Anmeldedaten des IC-7610. Alternativ kannst du `KMCONTROL_ICOM_USER` und `KMCONTROL_ICOM_PASSWORD` vorher setzen. Auf Linux ohne laufendes systemd installiert `install_controller.sh` die Programme für den manuellen Start und zeigt die Startbefehle an.
 
