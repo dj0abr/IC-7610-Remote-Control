@@ -1,6 +1,6 @@
 import {countryFlagPosition, dxccForCall} from '/dxcc.js';
 import {language, locale, setMessage, translate} from '/i18n.js';
-import {waterfallColors, minimumLevel} from '/plots.js';
+import {drawWaterfallRow, waterfallColors} from '/plots.js';
 
 const $ = id => document.getElementById(id);
 const emptyState = {mode: 'off', state: 'receiving', auto: 'off'};
@@ -15,7 +15,7 @@ const stateLabels = {
 const regionNames = Object.fromEntries(['de', 'en'].map(lang =>
   [lang, new Intl.DisplayNames(lang, {type: 'region', fallback: 'none'})]));
 
-export function createFtPanel({send, preferences, savePreferences}) {
+export function createFtPanel({send, preferences, savePreferences, onViewState}) {
   let radio = {connected: false, dial: 0};
   let state = emptyState;
   let active = false;
@@ -28,9 +28,6 @@ export function createFtPanel({send, preferences, savePreferences}) {
   const requests = new Map();
   const ft8Log = {output:$('ft8-log'), lines:[], follow:true};
   const ftOwnLog = {output:$('ft8-own-log'), lines:[], follow:true};
-  const view = $('receiver-view');
-  const zoomChoice = view.querySelector('input[value="zoom"]');
-  const ftChoice = view.querySelector('input[value="ft"]');
   const panel = $('ft8-panel');
   const canvas = $('ft-waterfall');
   const context = canvas.getContext('2d');
@@ -353,12 +350,8 @@ export function createFtPanel({send, preferences, savePreferences}) {
   function renderView() {
     const changingMode = pending('ft_mode');
     const control = canUseControls();
-    zoomChoice.checked = !active;
-    ftChoice.checked = active;
-    ftChoice.disabled = !state.available || !radio.connected || changingMode || (!active && (radio.paused || radio.voiceBusy));
-    zoomChoice.disabled = changingMode;
+    onViewState({active, available: state.available, changing: changingMode});
     panel.hidden = !active;
-    $('zoom').hidden = active;
     $('ft-clear').hidden = !active;
     $('ft8-frequency').textContent = radio.dial
       ? `MAIN ${(radio.dial / 1e6).toLocaleString(locale, {minimumFractionDigits:6})} MHz · USB` : 'MAIN';
@@ -492,15 +485,7 @@ export function createFtPanel({send, preferences, savePreferences}) {
     waterfallAt = now;
     const center = Math.floor(levels.length / 2);
     const bins = 4000 * center / halfSpan;
-    for (let x = 0; x < canvas.width; ++x) {
-      const position = center + (x + .5) * bins / canvas.width;
-      const low = Math.floor(position);
-      if (low + 1 >= levels.length) break;
-      const level = levels[low] + (levels[low + 1] - levels[low]) * (position - low);
-      pixels[x] = palette[Math.max(0, Math.min(palette.length - 1, Math.round(level) - minimumLevel))];
-    }
-    context.drawImage(canvas, 0, 1);
-    context.putImageData(row, 0, 0);
+    drawWaterfallRow(canvas, context, row, pixels, palette, levels, center, bins);
   }
 
   function languageChanged() {
@@ -513,9 +498,6 @@ export function createFtPanel({send, preferences, savePreferences}) {
     renderClock();
   }
 
-  view.addEventListener('change', ({target}) => {
-    if (target.name === 'receiver-view') request('ft_mode', {mode: target.value === 'ft' ? mode : 'off'});
-  });
   modeSelect.onchange = () => request('ft_mode', {mode: modeSelect.value});
   settings.oninput = () => {
     ++settingsRevision;
@@ -562,15 +544,14 @@ export function createFtPanel({send, preferences, savePreferences}) {
     });
   }
   $('ft-clear').onclick = clearFt8;
-  for (const section of [view, panel]) {
-    section.addEventListener('keydown', event => {
-      if (event.code === 'Space' || event.key === ' ') event.stopPropagation();
-    });
-  }
+  panel.addEventListener('keydown', event => {
+    if (event.code === 'Space' || event.key === ' ') event.stopPropagation();
+  });
   setInterval(renderClock, 200);
 
   return {
     update, handle, addFrame, languageChanged, active: () => active, busy: () => state.busy || state.auto !== 'off',
+    select(enabled) { request('ft_mode', {mode: enabled ? mode : 'off'}); },
     setStyle(lower, upper, color) { palette = waterfallColors(color, lower, upper); }
   };
 }

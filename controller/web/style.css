@@ -353,6 +353,101 @@ button:not(:disabled):hover { border-color: var(--accent); }
 .receiver-view label { display: inline-flex; align-items: center; gap: 4px; margin-inline-end: 10px; cursor: pointer; }
 .receiver-view input { margin: 0; }
 #ft-clear { float: right; padding: 2px 6px; font: inherit; }
+.rtty-panel {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  font-size: .76rem;
+}
+.rtty-toolbar, .rtty-controls, .rtty-tuning {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+}
+.rtty-toolbar { flex-wrap: wrap; justify-content: space-between; }
+.rtty-controls label { display: flex; align-items: center; gap: 4px; }
+.rtty-controls button { white-space: nowrap; }
+#rtty-reverse { width: auto; margin: 0; }
+.rtty-panel > label { color: var(--muted); }
+#rtty-text, #rtty-tx-text, .rtty-preset-list textarea {
+  width: 100%;
+  padding: 6px 8px;
+  resize: vertical;
+  background: #0a1520;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: inherit;
+  font: .85rem/1.5 var(--mono);
+  overflow-anchor: none;
+}
+#rtty-text { min-height: 120px; height: clamp(135px, 20vh, 260px); }
+.rtty-send { display: grid; gap: 6px; min-width: 0; }
+.rtty-send > label, .rtty-preset-editor p { color: var(--muted); }
+.rtty-send-toolbar { flex-wrap: wrap; }
+#rtty-preset-slot { width: auto; min-width: 3.2em; }
+.rtty-tx-level input { width: clamp(72px, 11vw, 145px); }
+.rtty-tx-level output { min-width: 4ch; white-space: nowrap; }
+#rtty-tx-toggle[data-active="true"] { color: #ffaba2; border-color: #b45750; }
+#rtty-tx-status { margin: 0; color: var(--muted); }
+#rtty-tx-status.error { color: #ffaba2; }
+.rtty-preset-editor {
+  width: min(520px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  padding: 14px;
+  color: inherit;
+  font-size: .85rem;
+}
+.rtty-preset-editor::backdrop { background: #080e16b0; }
+.rtty-preset-editor form, .rtty-preset-list { display: grid; gap: 7px; }
+.rtty-preset-editor h2 { font-size: 1rem; }
+.rtty-preset-editor p { margin: 0; }
+.rtty-preset-editor form > button { justify-self: end; }
+.rtty-preset-calls { display: grid; gap: 7px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.rtty-preset-calls label { display: grid; gap: 4px; }
+.rtty-preset-list label { display: grid; grid-template-columns: 2ch minmax(0, 1fr); align-items: start; }
+@media (min-width: 1030px) {
+  .rtty-panel:has(.rtty-send:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    column-gap: 12px;
+  }
+  .rtty-panel:has(.rtty-send:not([hidden])) :is(.rtty-toolbar, .rtty-tuning) { grid-column: 1 / -1; }
+  .rtty-panel:has(.rtty-send:not([hidden])) .rtty-send {
+    grid-column: 2;
+    grid-row: 2 / span 2;
+    grid-template-rows: auto minmax(70px, 1fr) auto auto;
+  }
+}
+.rtty-tuning { flex-wrap: wrap; }
+.rtty-waterfall {
+  flex: 1 1 240px;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0a1520;
+}
+.rtty-waterfall canvas { display: block; width: 100%; height: 72px; }
+.rtty-tone {
+  position: absolute;
+  inset-block: 0;
+  border-inline-start: 1px solid currentColor;
+  color: #f0c675;
+  pointer-events: none;
+}
+.rtty-tone[data-tone="Mark"] { color: var(--accent); }
+.rtty-tone span {
+  position: absolute;
+  inset-block-start: 5px;
+  padding: 1px 3px;
+  transform: translateX(-50%);
+  background: #0a1520;
+  white-space: nowrap;
+  font: 10px var(--mono);
+}
+.rtty-tone[data-tone="Space"] span { inset-block-start: auto; inset-block-end: 5px; }
 .ft8-panel .decoder-text {
   min-width: 0;
   min-height: 0;

@@ -243,6 +243,11 @@ std::span<const float> SsbDemodulator::process(const char* data, int bytes, bool
     firdecim_crcf_execute_block(m_third, m_at48k.data(), voiceSamples, m_at12k.data());
     for (auto sample : m_at12k)
     {
+        // Conjugating LSB mirrors its negative-frequency passband into the same FIR.
+        if (m_sideband == Sideband::Lsb)
+        {
+            sample = std::conj(sample);
+        }
         if (digital)
         {
             m_digitalAudio.push_back(2.0f * m_digitalFilter.execute(sample).real());
@@ -250,11 +255,6 @@ std::span<const float> SsbDemodulator::process(const char* data, int bytes, bool
         if (!voice)
         {
             continue;
-        }
-        // Conjugating LSB mirrors its negative-frequency passband into the same FIR.
-        if (m_sideband == Sideband::Lsb)
-        {
-            sample = std::conj(sample);
         }
         m_voiceBlock[m_voiceCount++] = detectAudio(m_notch.execute(m_filter.execute(sample)));
         if (m_voiceCount == voiceBlockSamples)

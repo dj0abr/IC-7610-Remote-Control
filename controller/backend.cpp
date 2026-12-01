@@ -2,6 +2,7 @@
 #include "spectrum.hpp"
 #include "iq-utc-clock.hpp"
 #include "main-control.hpp"
+#include "rtty/rtty.hpp"
 #include "ssb-demod.hpp"
 
 #include <libft8/libft8.hpp>
@@ -46,10 +47,13 @@ constexpr int spectrumFps = 20;
 constexpr int audioFrameSamples = SsbDemodulator::audioRate / 50;
 constexpr qint64 streamQueueLimit = 128 * 1024;
 constexpr qint64 mainStepHz = 50;
+constexpr qint64 rttyStepHz = 10;
 constexpr qint64 iqPerFtSample = SsbDemodulator::inputRate / ft8::sample_rate;
 constexpr int maxQrzKeyBytes = 256;
 static_assert(SsbDemodulator::inputRate % ft8::sample_rate == 0);
 static_assert(RxAudioFilter::sampleRate == ft8::sample_rate);
+namespace rtty = kmcontrol::rtty;
+static_assert(RxAudioFilter::sampleRate == rtty::sample_rate);
 volatile std::sig_atomic_t stopRequested = 0;
 
 void requestStop(int)
@@ -361,12 +365,14 @@ public:
         connect(m_mainControl, &MainControl::txMetersChanged, this, &Backend::updateTxMeters);
         connect(m_mainControl, &MainControl::txChanged, this, &Backend::updateTx);
         connect(m_mainControl, &MainControl::digitalTxReported, this, &Backend::reportFtRadio);
+        connect(m_mainControl, &MainControl::rttyTxChanged, this, &Backend::reportRttyTx);
         m_mainThread.start();
     }
 
     ~Backend() override
     {
         m_mainControl->cancelPtt();
+        cancelRttyTx();
         stopFt();
         if (m_gui)
         {
@@ -468,6 +474,7 @@ private:
             sendSetup();
             sendRxFilter();
             sendFtState();
+            sendRttyState();
             startMainControl();
         }
     }
@@ -488,7 +495,25 @@ private:
                 handleFtCommand(operation, request);
                 continue;
             }
-            if ((m_rxPaused || m_clientPttId) &&
+            if (operation.startsWith(QStringLiteral("rtty_tx_")))
+            {
+                handleRttyTx(operation, request);
+                continue;
+            }
+            if (operation == QStringLiteral("rtty_rx"))
+            {
+                selectRtty(request);
+                continue;
+            }
+            if (operation == QStringLiteral("rtty_step"))
+            {
+                if (m_rttyDemodulating && !m_clientPttId && !m_rttyTxId)
+                {
+                    stepMain(request.value(QStringLiteral("steps")).toInt(), rttyStepHz);
+                }
+                continue;
+            }
+            if ((m_rxPaused || m_clientPttId || m_rttyTxId) &&
                 (operation == QStringLiteral("band") || operation == QStringLiteral("set_main") ||
                  operation == QStringLiteral("step_main") || operation == QStringLiteral("setup")))
             {
@@ -521,7 +546,7 @@ private:
             if (operation == QStringLiteral("sideband"))
             {
                 const auto band = request.value(QStringLiteral("band"));
-                if (band.isUndefined() || (m_desired && band.toString() == m_desired->id))
+                if (!m_rttyTxId && (band.isUndefined() || (m_desired && band.toString() == m_desired->id)))
                 {
                     selectSideband(request.value(QStringLiteral("mode")).toString());
                 }
@@ -846,7 +871,7 @@ private:
     bool ftCanTransmit() const
     {
         return m_ft && ftStationConfigured() && m_ftDemodulating && m_mainConfirmed &&
-            m_txReady && !m_rxPaused && !m_clientPttId &&
+            m_txReady && !m_rxPaused && !m_clientPttId && !m_rttyTxId &&
             !m_ftRadio && m_active && m_active == m_desired && m_active->id != QStringLiteral("cb") &&
             m_mainHz >= m_active->lowHz && m_mainHz + ftTxOffset() + 70 <= m_active->highHz;
     }
@@ -919,41 +944,237 @@ private:
         }
         if (mode != m_ftMode)
         {
-            if (mode && (m_rxPaused || m_clientPttId || m_ftRadio))
+            if (mode && (m_rxPaused || m_clientPttId || m_ftRadio || m_rttyTxId))
             {
                 ftReply(request, false, QStringLiteral("Betriebsart kann während TX nicht geändert werden."));
                 return;
             }
-            stopFt();
-            const bool bypassChanged = m_ftMode.has_value() != mode.has_value();
-            m_ftMode = mode;
-            if (bypassChanged)
+            if (mode && m_rtty)
             {
-                setVoiceEffectsForFt();
-                setRadioSettingsForFt();
-                sendRxFilter();
+                m_rtty.reset();
+                sendRttyState();
             }
-            if (mode)
-            {
-                m_ftPoll.start();
-                if (m_desired)
-                {
-                    const auto frequency = ftStandardFrequency(*m_desired, *mode);
-                    if (frequency && (frequency != m_mainHz || !m_mainConfirmed))
-                    {
-                        tuneMain(frequency, frequency);
-                    }
-                }
-            }
-            else
-            {
-                m_ftPoll.stop();
-            }
-            updateDemodulator(bypassChanged);
-            startFt();
+            setFtMode(mode);
         }
         sendFtState();
         ftReply(request, true);
+    }
+
+    void setFtMode(std::optional<ft8::Mode> mode)
+    {
+        stopFt();
+        const bool bypassChanged = m_ftMode.has_value() != mode.has_value();
+        m_ftMode = mode;
+        if (bypassChanged)
+        {
+            setVoiceEffectsForFt();
+            setRadioSettingsForFt();
+            sendRxFilter();
+        }
+        if (mode)
+        {
+            m_ftPoll.start();
+            if (m_desired)
+            {
+                const auto frequency = ftStandardFrequency(*m_desired, *mode);
+                if (frequency && (frequency != m_mainHz || !m_mainConfirmed))
+                {
+                    tuneMain(frequency, frequency);
+                }
+            }
+        }
+        else
+        {
+            m_ftPoll.stop();
+        }
+        updateDemodulator(bypassChanged);
+        startFt();
+    }
+
+    void sendRttyState()
+    {
+        send({{QStringLiteral("type"), QStringLiteral("rtty-state")},
+              {QStringLiteral("enabled"), bool(m_rtty)},
+              {QStringLiteral("tx_supported"), true},
+              {QStringLiteral("reverse"), m_rttyReverse},
+              {QStringLiteral("mark_hz"), static_cast<int>(rtty::mark_hz)},
+              {QStringLiteral("space_hz"), static_cast<int>(rtty::space_hz)}});
+    }
+
+    void selectRtty(const QJsonObject& request)
+    {
+        const auto enabled = request.value(QStringLiteral("enabled"));
+        const auto reverse = request.value(QStringLiteral("reverse"));
+        if (!enabled.isBool() || !reverse.isBool())
+        {
+            return;
+        }
+        if (m_rttyTxId)
+        {
+            sendRttyState();
+            return;
+        }
+        if (enabled.toBool() && m_ftMode)
+        {
+            setFtMode(std::nullopt);
+            sendFtState();
+        }
+        const bool wasEnabled = bool(m_rtty);
+        if (!enabled.toBool())
+        {
+            m_rtty.reset();
+        }
+        else if (!m_rtty || m_rttyReverse != reverse.toBool())
+        {
+            m_rttyReverse = reverse.toBool();
+            m_rtty = std::make_unique<rtty::Decoder>([this](char c) { m_rttyText.append(c); }, m_rttyReverse);
+            send({{QStringLiteral("type"), QStringLiteral("rtty-reset")}});
+        }
+        if (wasEnabled != bool(m_rtty))
+        {
+            updateDemodulator(bool(m_rtty));
+        }
+        sendRttyState();
+    }
+
+    void resetRtty()
+    {
+        if (m_rtty)
+        {
+            m_rtty->reset();
+            send({{QStringLiteral("type"), QStringLiteral("rtty-reset")}});
+        }
+    }
+
+    void rttyTxReply(const QJsonObject& request, bool ok, const QString& text = {})
+    {
+        send({{QStringLiteral("type"), QStringLiteral("rtty-tx-reply")},
+              {QStringLiteral("id"), request.value(QStringLiteral("id"))},
+              {QStringLiteral("request_id"), request.value(QStringLiteral("request_id"))},
+              {QStringLiteral("ok"), ok}, {QStringLiteral("text"), text}});
+    }
+
+    bool rttyCanTransmit(qint64 dialHz) const
+    {
+        if (!m_rttyDemodulating || m_ftMode || m_ftRadio || m_clientPttId || m_rttyTxId ||
+            !m_txReady || m_rxPaused || !m_mainConfirmed || dialHz != m_mainHz ||
+            !m_active || m_active != m_desired || m_active->id == QStringLiteral("cb"))
+        {
+            return false;
+        }
+        const qint64 toneEdge = dialHz + (m_sideband == Sideband::Usb ? rtty::mark_hz : -qint64(rtty::mark_hz));
+        return std::min(dialHz, toneEdge) >= m_active->lowHz &&
+               std::max(dialHz, toneEdge) <= m_active->highHz;
+    }
+
+    void handleRttyTx(const QString& operation, const QJsonObject& request)
+    {
+        const auto value = request.value(QStringLiteral("id")).toDouble();
+        if (value < 1 || value > std::numeric_limits<quint32>::max() || std::floor(value) != value)
+        {
+            return;
+        }
+        const auto id = static_cast<quint32>(value);
+        const bool start = operation == QStringLiteral("rtty_tx_start");
+        const bool write = operation == QStringLiteral("rtty_tx_write");
+        if (operation == QStringLiteral("rtty_tx_stop") || operation == QStringLiteral("rtty_tx_keepalive"))
+        {
+            if (id == m_rttyTxId)
+            {
+                m_mainControl->controlRttyTx(m_mainSession, id, operation == QStringLiteral("rtty_tx_stop"));
+            }
+            return;
+        }
+        if (!start && !write)
+        {
+            return;
+        }
+
+        const auto input = request.value(QStringLiteral("text"));
+        const auto finish = request.value(QStringLiteral("finish"));
+        if ((write && (!input.isString() || !finish.isBool())) || (start && !input.isUndefined() && !input.isString()))
+        {
+            rttyTxReply(request, false, QStringLiteral("Ungültiger RTTY-Text."));
+            return;
+        }
+        const auto text = input.toString().toStdString();
+        if (text.size() > rtty::tx_text_bytes)
+        {
+            rttyTxReply(request, false, QStringLiteral("RTTY-Text ist zu lang."));
+            return;
+        }
+        try
+        {
+            std::optional<std::string> accepted;
+            if (start)
+            {
+                const auto level = request.value(QStringLiteral("level")).toInt(-1);
+                const auto dial = request.value(QStringLiteral("dial_hz")).toDouble();
+                if (level < 1 || level > 100 || dial != m_mainHz || !rttyCanTransmit(m_mainHz))
+                {
+                    rttyTxReply(request, false, QStringLiteral("RTTY-TX nicht bereit."));
+                    return;
+                }
+                auto encoder = std::make_unique<rtty::Encoder>(level, m_rttyReverse);
+                accepted = encoder->enqueue(text);
+                if (!input.isUndefined())
+                {
+                    if (accepted && accepted->find_first_not_of(" \n") == std::string::npos)
+                    {
+                        rttyTxReply(request, false, QStringLiteral("RTTY-Text ist leer."));
+                        return;
+                    }
+                    encoder->finish();
+                }
+                if (accepted)
+                {
+                    const auto sideband = m_sideband == Sideband::Usb ? icom::Sideband::Usb : icom::Sideband::Lsb;
+                    if (!m_mainControl->openRttyTx(m_mainSession, id, m_mainHz, sideband, std::move(encoder)))
+                    {
+                        rttyTxReply(request, false, QStringLiteral("RTTY-TX nicht bereit."));
+                        return;
+                    }
+                    m_rttyTxId = id;
+                }
+            }
+            else if (id == m_rttyTxId)
+            {
+                accepted = m_mainControl->writeRttyTx(m_mainSession, id, text, finish.toBool());
+            }
+            if (!accepted)
+            {
+                rttyTxReply(request, false, QStringLiteral("RTTY-Sendepuffer voll oder Sendung beendet."));
+                return;
+            }
+            rttyTxReply(request, true, QString::fromStdString(*accepted));
+        }
+        catch (const std::invalid_argument&)
+        {
+            rttyTxReply(request, false, QStringLiteral("Der Text enthält ein Zeichen, das ITA2 nicht unterstützt."));
+        }
+    }
+
+    void reportRttyTx(quint64 session, quint32 id, bool sending, const QString& error)
+    {
+        if (session != m_mainSession || id != m_rttyTxId)
+        {
+            return;
+        }
+        if (!sending)
+        {
+            m_rttyTxId = 0;
+        }
+        send({{QStringLiteral("type"), QStringLiteral("rtty-tx-state")},
+              {QStringLiteral("id"), static_cast<qint64>(id)},
+              {QStringLiteral("sending"), sending}, {QStringLiteral("text"), error}});
+    }
+
+    void cancelRttyTx()
+    {
+        if (m_rttyTxId)
+        {
+            m_mainControl->controlRttyTx(m_mainSession, m_rttyTxId, true);
+        }
     }
 
     bool saveFtStation(const ft8::Config& config, int level)
@@ -1434,6 +1655,8 @@ private:
     void startMainControl()
     {
         m_mainControl->cancelPtt();
+        cancelRttyTx();
+        m_rttyTxId = 0;
         cancelFtRadio();
         m_ftRadio.reset();
         m_clientPttId = 0;
@@ -1473,7 +1696,7 @@ private:
             if (action == QStringLiteral("start"))
             {
                 const auto mode = request.value(QStringLiteral("mode")).toString(QStringLiteral("hold"));
-                if (!m_txReady || m_rxPaused || m_clientPttId || m_ftRadio ||
+                if (!m_txReady || m_rxPaused || m_clientPttId || m_ftRadio || m_rttyTxId ||
                     m_ftState != ft8::State::Receiving || m_ftAuto != ft8::AutoMode::Off)
                 {
                     return;
@@ -1513,7 +1736,7 @@ private:
 
     void requestRadioSetting(const QString& operation, const QJsonObject& request)
     {
-        if (m_rxPaused || m_clientPttId)
+        if (m_rxPaused || m_clientPttId || m_rttyTxId)
         {
             return;
         }
@@ -1642,6 +1865,7 @@ private:
         const bool confirmationChanged = confirmed != m_mainConfirmed;
         if (frequencyChanged)
         {
+            cancelRttyTx();
             stopFt();
         }
         else if (!confirmed && m_ft && m_ftTxAuthorized)
@@ -1674,7 +1898,13 @@ private:
         const qint64 offset = m_mainHz - m_center;
         const bool usable = !m_rxPaused && m_active && m_active == m_desired && m_mainHz > 0;
         const bool receiving = usable && m_streamAudio && std::abs(offset) + m_rxFilter.highHz <= Spectrum::usableHalfWidthHz;
-        const bool ftReceiving = usable && m_ftMode && std::abs(offset) + RxFilterSettings::maximumHz <= Spectrum::usableHalfWidthHz;
+        const bool digitalUsable = usable && std::abs(offset) + RxFilterSettings::maximumHz <= Spectrum::usableHalfWidthHz;
+        const bool ftReceiving = digitalUsable && m_ftMode;
+        const bool rttyReceiving = digitalUsable && m_rtty;
+        if (m_rttyDemodulating && (reset || !rttyReceiving))
+        {
+            resetRtty();
+        }
         if (reset || receiving != m_demodulating)
         {
             m_audioCount = 0;
@@ -1683,9 +1913,9 @@ private:
                 send({{QStringLiteral("type"), QStringLiteral("audio-reset")}});
             }
         }
-        if (receiving || ftReceiving)
+        if (receiving || ftReceiving || rttyReceiving)
         {
-            if (reset || (!m_demodulating && !m_ftDemodulating))
+            if (reset || (!m_demodulating && !m_ftDemodulating && !m_rttyDemodulating))
             {
                 const auto sideband = m_ftMode ? Sideband::Usb : m_sideband;
                 m_demodulator.tune(static_cast<int>(offset), sideband);
@@ -1701,6 +1931,7 @@ private:
         }
         m_demodulating = receiving;
         m_ftDemodulating = ftReceiving;
+        m_rttyDemodulating = rttyReceiving;
         publishNotchFrequency();
     }
 
@@ -1740,18 +1971,18 @@ private:
         tuneMain(frequency, frequency);
     }
 
-    void stepMain(int steps)
+    void stepMain(int steps, qint64 stepHz = mainStepHz)
     {
         if (!m_active || m_mainHz < m_active->displayLowHz || m_mainHz > m_active->displayHighHz)
         {
             return;
         }
-        const qint64 minSteps = (m_active->displayLowHz - m_mainHz) / mainStepHz;
-        const qint64 maxSteps = (m_active->displayHighHz - m_mainHz) / mainStepHz;
+        const qint64 minSteps = (m_active->displayLowHz - m_mainHz) / stepHz;
+        const qint64 maxSteps = (m_active->displayHighHz - m_mainHz) / stepHz;
         const qint64 allowedSteps = std::clamp<qint64>(steps, minSteps, maxSteps);
         if (allowedSteps != 0)
         {
-            const qint64 frequency = m_mainHz + allowedSteps * mainStepHz;
+            const qint64 frequency = m_mainHz + allowedSteps * stepHz;
             tuneMain(frequency, frequency);
         }
     }
@@ -1770,8 +2001,12 @@ private:
         m_mainConfirmed = false;
         m_streamAudio = false;
         m_mainControl->cancelPtt();
+        cancelRttyTx();
+        m_rttyTxId = 0;
         stopFt();
         m_ftMode.reset();
+        m_rtty.reset();
+        m_rttyReverse = false;
         m_ftPoll.stop();
         setVoiceEffectsForFt();
         m_clientPttId = 0;
@@ -2088,17 +2323,30 @@ private:
             return;
         }
         m_iqClock.establishOrigin(received, endAudioSample);
-        if (m_demodulating || m_ftDemodulating)
+        if (m_demodulating || m_ftDemodulating || m_rttyDemodulating)
         {
             if (std::exchange(m_iqGap, false))
             {
+                resetRtty();
                 m_demodulator.tune(static_cast<int>(m_mainHz - m_center), m_ftMode ? Sideband::Usb : m_sideband);
             }
             const auto firstInput = firstIq - m_demodulator.pendingIqSamples();
-            sendBrowserAudio(m_demodulator.process(data, length, m_demodulating, m_ftDemodulating));
+            sendBrowserAudio(m_demodulator.process(data, length, m_demodulating, m_ftDemodulating || m_rttyDemodulating));
             if (m_ftDemodulating)
             {
                 submitFtAudio(firstInput, m_demodulator.digitalAudio());
+            }
+            else if (m_rttyDemodulating)
+            {
+                m_rtty->push(m_demodulator.digitalAudio());
+                if (!m_rttyText.isEmpty())
+                {
+                    send({{QStringLiteral("type"), QStringLiteral("rtty-text")},
+                          {QStringLiteral("band"), m_active->id},
+                          {QStringLiteral("dial_hz"), static_cast<double>(m_mainHz)},
+                          {QStringLiteral("text"), QString::fromLatin1(m_rttyText)}});
+                    m_rttyText.clear();
+                }
             }
             publishNotchFrequency();
         }
@@ -2211,10 +2459,15 @@ private:
     bool m_header = false;
     bool m_demodulating = false;
     bool m_ftDemodulating = false;
+    bool m_rttyDemodulating = false;
+    bool m_rttyReverse = false;
+    QByteArray m_rttyText;
+    std::unique_ptr<rtty::Decoder> m_rtty;
     bool m_mainConfirmed = false;
     bool m_rxPaused = false;
     bool m_txReady = false;
     quint32 m_clientPttId = 0;
+    quint32 m_rttyTxId = 0;
 };
 }
 

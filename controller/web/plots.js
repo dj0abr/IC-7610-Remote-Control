@@ -40,6 +40,18 @@ export function waterfallColors(color, lower, upper) {
   return colorTable(palettes[color], lower, upper);
 }
 
+export function drawWaterfallRow(canvas, context, row, pixels, palette, levels, firstBin, binSpan) {
+  for (let x = 0; x < canvas.width; ++x) {
+    const position = clamp(firstBin + (x + .5) * binSpan / canvas.width, 0, levels.length - 1);
+    const low = Math.floor(position);
+    const high = Math.min(low + 1, levels.length - 1);
+    const level = levels[low] + (levels[high] - levels[low]) * (position - low);
+    pixels[x] = palette[clamp(Math.round(level) - minimumLevel, 0, palette.length - 1)];
+  }
+  context.drawImage(canvas, 0, 1);
+  context.putImageData(row, 0, 0);
+}
+
 function box(canvas) {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;

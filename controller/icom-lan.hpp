@@ -57,7 +57,7 @@ public:
     void service();
     bool txAudioReady() const;
     bool transmitting();
-    bool voiceTxMode();
+    bool voiceTxMode(std::optional<Sideband> expectedSideband = std::nullopt);
     bool digitalTxMode();
     int setMainSideband(Sideband sideband);
     std::optional<int> mainUsbFilterPreset();

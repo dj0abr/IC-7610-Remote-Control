@@ -738,12 +738,13 @@ public:
         return bytes[0] == 1;
     }
 
-    bool voiceTxMode()
+    bool voiceTxMode(std::optional<Sideband> expectedSideband)
     {
         const auto split = exchangeCiv(std::array<Byte, 1>{0x0f}, false, 1, 120ms);
         const auto mode = exchangeCiv(std::array<Byte, 1>{0x04}, false, 1, 120ms);
         const auto data = exchangeCiv(std::array<Byte, 2>{0x1a, 0x06}, false, 1, 120ms);
         return split.size() == 1 && split[0] == 0 && !mode.empty() && mode[0] <= 1 &&
+               (!expectedSideband || mode[0] == static_cast<Byte>(*expectedSideband)) &&
                !data.empty() && data[0] == 0;
     }
 
@@ -1186,7 +1187,7 @@ void LanRadio::service()
 
 bool LanRadio::txAudioReady() const { return m_impl->radio.txAudioReady(); }
 bool LanRadio::transmitting() { return m_impl->radio.transmitting(); }
-bool LanRadio::voiceTxMode() { return m_impl->radio.voiceTxMode(); }
+bool LanRadio::voiceTxMode(std::optional<Sideband> expectedSideband) { return m_impl->radio.voiceTxMode(expectedSideband); }
 bool LanRadio::digitalTxMode() { return m_impl->radio.digitalTxMode(); }
 int LanRadio::setMainSideband(Sideband sideband) { return m_impl->radio.setMainSideband(sideband); }
 std::optional<int> LanRadio::mainUsbFilterPreset() { return m_impl->radio.mainUsbFilterPreset(); }

@@ -21,6 +21,7 @@ An SSB signal appears on the waterfall. Click it, fine-tune it in the zoom view,
 - Uses I/Q data from the IC-7610 for the waterfall displays and demodulators
 - High-quality RX audio filters, noise reduction, and automatic notch filtering
 - Built-in FT4 and FT8 operation without additional software
+- Built-in RTTY operation without additional software
 - Two spectrum and waterfall displays for a wide view and precise tuning
 - Browser interface for PCs, tablets, and smartphones
 - Fully remote QSO operation in SSB, FT4, and FT8
@@ -108,6 +109,12 @@ Use the Fullband waterfall to find a signal and the Zoom waterfall to fine-tune 
 3. Set the **RF power**, press **PTT**, and speak into the microphone. You can also use the **Space bar** when the cursor is outside an input field.
 
 You can enable the **TX compressor** under **Setup**. Use the **Filter** menu to adjust the receive bandwidth, noise reduction, and notch filter.
+
+## RTTY reception and transmission
+
+Select **RTTY** under **Receive view** to decode 45.45 baud ITA2 with a 170 Hz shift. Tune MAIN until the two traces in the audio waterfall match the Mark and Space markers at 1000 and 830 Hz. Use the buttons, mouse wheel or arrow keys on the waterfall to tune in 10 Hz steps. **Reverse** swaps the two tones and is remembered by the browser.
+
+Use **Start** to type and send live from the TX text field or **Send preset** to send a saved message. The transmitter sends ITA2 LTRS diddles while waiting for input. **Stop** interrupts transmission. Enter **§** to finish after the queued text. **Presets** stores five messages and both callsigns in the browser. The TX level and Reverse setting apply to the transmission when it starts.
 
 ## FT4 and FT8 operation
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "icom-lan.hpp"
+#include "rtty/rtty.hpp"
 
 #include <libft8/libft8.hpp>
 #include <QMetaType>
@@ -33,6 +34,10 @@ public:
     void pttInput(quint64 session, quint32 id, const QString& action, bool latched);
     void txAudioInput(quint64 session, quint32 id, QByteArray pcm);
     void cancelPtt();
+    bool openRttyTx(quint64 session, quint32 id, qint64 dialHz, icom::Sideband sideband,
+                   std::unique_ptr<kmcontrol::rtty::Encoder> encoder);
+    std::optional<std::string> writeRttyTx(quint64 session, quint32 id, std::string_view text, bool finish);
+    void controlRttyTx(quint64 session, quint32 id, bool stop);
     void scheduleDigitalTx(quint64 session, quint64 token, qint64 dialHz, ft8::Playback playback);
     void setFtTxLevel(int level) { m_ftTxLevel.store(level); }
     void cancelDigitalTx(quint64 id) { m_cancelDigitalId.store(id); }
@@ -54,6 +59,7 @@ signals:
     void rxMeterChanged(quint64 session, int level);
     void txMetersChanged(quint64 session, int power, int swr);
     void txChanged(quint64 session, const QString& phase, bool ready, const QString& text);
+    void rttyTxChanged(quint64 session, quint32 id, bool sending, const QString& error);
     void digitalTxReported(quint64 session, quint64 token, const ft8::RadioReport& report);
 
 private:
@@ -76,7 +82,7 @@ private:
     };
 
     void updateRadioSettings(qint64 now);
-    int applyFtCompressor();
+    int applyDigitalCompressor(bool active);
     void applyFtUsbFilter();
     void applyMainMode();
     void updateMainMode(qint64 now);
@@ -114,6 +120,21 @@ private:
         std::deque<QByteArray> frames;
     };
 
+    struct RttyRequest
+    {
+        quint64 session;
+        quint32 id;
+        qint64 dialHz;
+        icom::Sideband sideband;
+        Clock::time_point lease;
+        Clock::time_point startDeadline;
+        bool cancelled = false;
+    };
+
+    bool processRttyTx(Clock::time_point now, bool settingWritePending);
+    void finishRttyTx(const QString& error = {});
+    void dropRttyTx(const QString& error);
+
     PttRequest currentPtt();
     void cancelPtt(quint32 id);
     bool processTx(Clock::time_point now, bool settingWritePending);
@@ -128,7 +149,7 @@ private:
     std::optional<TuneRequest> m_requested;
     std::array<SettingState, RadioSettingCount> m_radioSettings{};
     bool m_ftRadioSettingsActive = false;
-    std::optional<int> m_compressorBeforeFt;
+    std::optional<int> m_compressorBeforeDigital;
     struct UsbFilter
     {
         int preset;
@@ -156,6 +177,10 @@ private:
     std::optional<int> m_pendingPo;
     std::mutex m_txMutex;
     TxInput m_input;
+    std::optional<RttyRequest> m_rttyRequest;
+    std::unique_ptr<kmcontrol::rtty::Encoder> m_rttyEncoder;
+    bool m_rttyKeyed = false;
+    Clock::time_point m_rttyDrainUntil{};
     std::optional<DigitalTx> m_digitalTx;
     std::atomic<int> m_ftTxLevel{25};
     std::atomic<quint64> m_cancelDigitalId{0};

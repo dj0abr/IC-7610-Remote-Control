@@ -2,6 +2,7 @@ import {BrowserAudio, grantMicrophoneAccess} from '/audio.js';
 import {PlotPair} from '/plots.js';
 import {Microphone} from '/tx-audio.js';
 import {createFtPanel} from '/ft-panel.js';
+import {createRttyPanel} from '/rtty-panel.js';
 import {language, locale, setLanguage, setMessage, translate} from '/i18n.js';
 
 const element = id => document.getElementById(id);
@@ -127,7 +128,72 @@ const microphone = new Microphone(sendMicrophoneFrame, () => {
 });
 const overview = new PlotPair(element('overview'), false, tuneMain, stepMain);
 const zoom = new PlotPair(element('zoom'), true, tuneMain, stepMain);
-const ft = createFtPanel({send, preferences, savePreferences});
+const receiverView = element('receiver-view');
+const choices = Object.fromEntries([...receiverView.querySelectorAll('input[name="receiver-view"]')]
+  .map(input => [input.value, input]));
+let rttyState = null;
+let ftView = {};
+const rtty = createRttyPanel({
+  send, preferences, savePreferences, onTxChanged: renderTx,
+  step(steps) {
+    if (rttyState?.enabled && mainHz && spectrumLive && !receivePaused() && !pttId) {
+      send({op: 'rtty_step', steps});
+    }
+  },
+  setReverse(reverse) {
+    if (rttyState?.enabled && send({op: 'rtty_rx', enabled: true, reverse})) {
+      preferences.rttyReverse = reverse;
+      savePreferences();
+    }
+  },
+});
+const ft = createFtPanel({
+  send, preferences, savePreferences,
+  onViewState(state) {
+    ftView = state;
+    renderReceiveView();
+  },
+});
+
+function renderReceiveView() {
+  const connected = socket?.readyState === WebSocket.OPEN;
+  const rttyActive = connected && !!rttyState?.enabled;
+  const voiceBusy = receivePaused() || !!pttId;
+  const rttyBusy = rtty.busy();
+  const direction = modeSelect.value === 'LSB' ? -1 : 1;
+  const toneEdge = mainHz + direction * rttyState?.mark_hz;
+  const canSend = rttyActive && mainConfirmed && spectrumLive && tx.ready && !voiceBusy && !ftView.active &&
+    !!modeSelect.value && activeBand?.id !== 'cb' &&
+    Math.min(mainHz, toneEdge) >= activeBand?.low_hz && Math.max(mainHz, toneEdge) <= activeBand?.high_hz;
+  choices.zoom.checked = !ftView.active && !rttyActive;
+  choices.ft.checked = ftView.active;
+  choices.rtty.checked = rttyActive;
+  choices.zoom.disabled = rttyBusy || !!ftView.changing;
+  choices.ft.disabled = rttyBusy || !ftView.available || !connected || ftView.changing || (!ftView.active && voiceBusy);
+  choices.rtty.disabled = rttyBusy || !connected || !rttyState || !!ftView.changing;
+  element('zoom').hidden = ftView.active || rttyActive;
+  rtty.update({
+    enabled: rttyActive, band: activeBand?.id, dial: mainHz, sideband: modeSelect.value,
+    tuning: rttyActive && mainHz > 0 && spectrumLive && !voiceBusy && !rttyBusy,
+    txSupported: rttyState?.tx_supported === true, canSend,
+    reverse: rttyState?.reverse ?? false, markHz: rttyState?.mark_hz, spaceHz: rttyState?.space_hz,
+  });
+}
+
+receiverView.addEventListener('change', ({target}) => {
+  if (target.name !== 'receiver-view') return;
+  if (target.value === 'rtty' || (target.value === 'zoom' && rttyState?.enabled)) {
+    send({op: 'rtty_rx', enabled: target.value === 'rtty', reverse: preferences.rttyReverse === true});
+    renderReceiveView();
+  } else {
+    ft.select(target.value === 'ft');
+  }
+});
+for (const section of [receiverView, element('rtty-panel')]) {
+  section.addEventListener('keydown', event => {
+    if (event.code === 'Space' || event.key === ' ') event.stopPropagation();
+  });
+}
 
 function updateFt() {
   ft.update({connected: socket?.readyState === WebSocket.OPEN, band: activeBand, dial: mainHz,
@@ -156,13 +222,13 @@ function send(command) {
 }
 
 function tuneMain(hz) {
-  if (spectrumLive && !receivePaused() && !pttId) {
+  if (spectrumLive && !receivePaused() && !pttId && !rtty.busy()) {
     send({op: 'set_main', hz});
   }
 }
 
 function stepMain(steps) {
-  if (spectrumLive && !receivePaused() && !pttId) {
+  if (spectrumLive && !receivePaused() && !pttId && !rtty.busy()) {
     send({op: 'step_main', steps});
   }
 }
@@ -182,7 +248,7 @@ function setMicrophoneError(text) {
 }
 
 function canStartPtt() {
-  return audioEnabled && microphone.ready && tx.ready && tx.phase === 'rx' && !ft.busy();
+  return audioEnabled && microphone.ready && tx.ready && tx.phase === 'rx' && !ft.busy() && !rtty.busy();
 }
 
 function renderTx() {
@@ -197,7 +263,8 @@ function renderTx() {
   txIndicator.value = translate(({
     rx: 'RX', starting: 'TX startet …', tx: 'TX', ending: 'RX wird geprüft …', unknown: 'RX prüfen',
   })[tx.phase]);
-  bandSelect.disabled = !bands.length || !activeBand || receivePaused() || !!pttId;
+  bandSelect.disabled = !bands.length || !activeBand || receivePaused() || !!pttId || rtty.busy();
+  modeSelect.disabled = !modeSelect.value || rtty.busy();
   renderDeviceControls();
 }
 
@@ -384,6 +451,7 @@ function setMain(hz, confirmed = false) {
 function resetPlots() {
   overview.clear();
   zoom.clear();
+  rtty.clearWaterfall();
   spectrumLive = false;
   updateFt();
 }
@@ -398,6 +466,7 @@ function updateThresholds(lower, upper) {
   overview.setStyle(lower, upper, color);
   zoom.setStyle(lower, upper, color);
   ft.setStyle(lower, upper, color);
+  rtty.setStyle(lower, upper, color);
   return {lower, upper};
 }
 
@@ -426,7 +495,7 @@ function setVolume(percent) {
 }
 
 function renderRfPower() {
-  rfPower.disabled = confirmedPower === null || tx.phase !== 'rx' || !!pttId;
+  rfPower.disabled = confirmedPower === null || tx.phase !== 'rx' || !!pttId || rtty.busy();
   if (rfPower.disabled) {
     editingPower = false;
   }
@@ -444,7 +513,7 @@ function updateRfPower(percent, text = '') {
 }
 
 function renderRadioOptions() {
-  const busy = tx.phase !== 'rx' || !!pttId;
+  const busy = tx.phase !== 'rx' || !!pttId || rtty.busy();
   for (const option of Object.values(radioOptions)) {
     option.select.disabled = busy || option.value === null || (option === radioOptions.compressor && ft.active());
     option.select.value = option.value ?? '';
@@ -938,8 +1007,9 @@ function control(message) {
     case 'sideband':
       if (message.band === activeBand?.id && ['USB', 'LSB'].includes(message.mode)) {
         modeSelect.value = message.mode;
-        modeSelect.disabled = false;
+        modeSelect.disabled = rtty.busy();
         renderFilter();
+        renderReceiveView();
       }
       break;
     case 'main-sideband':
@@ -962,6 +1032,18 @@ function control(message) {
       break;
     case 'main':
       setMain(message.hz, message.confirmed === true);
+      break;
+    case 'rtty-state':
+      rttyState = message;
+      renderReceiveView();
+      break;
+    case 'rtty-tx-reply':
+    case 'rtty-tx-state':
+      rtty.receiveTx(message);
+      break;
+    case 'rtty-reset':
+    case 'rtty-text':
+      rtty.receive(message);
       break;
     case 'ft-state':
       ft.handle(message);
@@ -1028,6 +1110,7 @@ function binary(data) {
       zoom.addFrame(levels, center);
     }
     ft.addFrame(levels, halfSpan);
+    rtty.addFrame(levels, halfSpan);
   }
 }
 
@@ -1065,6 +1148,9 @@ function connect() {
     setMessage(modeSelect, '', 'title');
     volume.disabled = true;
     activeBand = null;
+    rttyState = null;
+    rtty.disconnect();
+    rtty.clearText();
     setupState = null;
     clearTimeout(qrzKey.pending?.timeout);
     qrzKey.pending = null;
@@ -1101,6 +1187,7 @@ modeSelect.addEventListener('change', () => {
   if (activeBand) {
     send({op: 'sideband', band: activeBand.id, mode: modeSelect.value});
     renderFilter();
+    renderReceiveView();
   }
 });
 filterLower.addEventListener('input', () => changeFilter({low_hz: Number(filterLower.value)}));
@@ -1212,13 +1299,18 @@ window.addEventListener('keyup', event => {
   }
 });
 window.addEventListener('blur', stopPtt);
-window.addEventListener('pagehide', disableAudio);
+window.addEventListener('pagehide', () => {
+  rtty.stop();
+  disableAudio();
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    rtty.stop();
     stopPtt();
   }
 });
 setInterval(() => {
+  rtty.keepAlive();
   if (pttId) {
     send({op: 'ptt', action: 'keepalive', id: pttId});
   }

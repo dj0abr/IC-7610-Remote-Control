@@ -15,6 +15,9 @@ using namespace std::chrono_literals;
 namespace
 {
 constexpr auto latchTimeout = 5min;
+constexpr auto rttyLease = 1s;
+constexpr auto rttyStartTimeout = 4s;
+static_assert(kmcontrol::rtty::tx_sample_rate == icom::txAudioRate);
 using RadioStatus = ft8::RadioReport::Status;
 
 std::vector<float> resampleFtAudio(std::span<const ft8::Sample> wave)
@@ -76,7 +79,7 @@ void MainControl::start(const QString& address, quint64 session)
     stop();
     if (address != m_address)
     {
-        m_compressorBeforeFt.reset();
+        m_compressorBeforeDigital.reset();
         m_usbFilterBeforeFt.reset();
     }
     m_address = address;
@@ -100,18 +103,18 @@ void MainControl::stop()
     if (m_radio)
     {
         m_radio->releasePtt();
-        if (m_compressorBeforeFt)
+        if (m_compressorBeforeDigital)
         {
             try
             {
                 if (!m_radio->transmitting())
                 {
-                    applyFtCompressor();
+                    applyDigitalCompressor(false);
                 }
             }
             catch (const std::exception& error)
             {
-                qWarning("TX-Kompressor nach FT: %s", error.what());
+                qWarning("TX-Kompressor nach Digitalbetrieb: %s", error.what());
             }
         }
         if (restoreVoiceMode)
@@ -130,6 +133,7 @@ void MainControl::stop()
         }
     }
     m_radio.reset();
+    dropRttyTx(QStringLiteral("Funkgerät getrennt."));
     m_requested.reset();
     if (m_digitalTx)
     {
@@ -187,6 +191,221 @@ void MainControl::cancelPtt()
 {
     const std::lock_guard lock(m_txMutex);
     m_input = {};
+}
+
+bool MainControl::openRttyTx(quint64 session, quint32 id, qint64 dialHz, icom::Sideband sideband,
+                            std::unique_ptr<kmcontrol::rtty::Encoder> encoder)
+{
+    const std::lock_guard lock(m_txMutex);
+    if (m_rttyRequest)
+    {
+        return false;
+    }
+    const auto now = Clock::now();
+    m_rttyRequest = RttyRequest{session, id, dialHz, sideband, now + rttyLease, now + rttyStartTimeout};
+    m_rttyEncoder = std::move(encoder);
+    return true;
+}
+
+std::optional<std::string> MainControl::writeRttyTx(quint64 session, quint32 id, std::string_view text, bool finish)
+{
+    const std::lock_guard lock(m_txMutex);
+    if (!m_rttyRequest || m_rttyRequest->session != session || m_rttyRequest->id != id ||
+        m_rttyRequest->cancelled || Clock::now() >= m_rttyRequest->lease)
+    {
+        return std::nullopt;
+    }
+    auto accepted = m_rttyEncoder->enqueue(text);
+    if (accepted && finish)
+    {
+        m_rttyEncoder->finish();
+    }
+    return accepted;
+}
+
+void MainControl::controlRttyTx(quint64 session, quint32 id, bool stop)
+{
+    const std::lock_guard lock(m_txMutex);
+    if (m_rttyRequest && m_rttyRequest->session == session && m_rttyRequest->id == id)
+    {
+        const auto now = Clock::now();
+        if (stop)
+        {
+            m_rttyRequest->cancelled = true;
+        }
+        else if (!m_rttyRequest->cancelled && now < m_rttyRequest->lease)
+        {
+            m_rttyRequest->lease = now + rttyLease;
+        }
+    }
+}
+
+void MainControl::dropRttyTx(const QString& error)
+{
+    std::optional<RttyRequest> request;
+    {
+        const std::lock_guard lock(m_txMutex);
+        request = std::exchange(m_rttyRequest, std::nullopt);
+        m_rttyEncoder.reset();
+    }
+    m_rttyKeyed = false;
+    m_rttyDrainUntil = {};
+    if (request)
+    {
+        emit rttyTxChanged(request->session, request->id, false, error);
+    }
+}
+
+void MainControl::finishRttyTx(const QString& error)
+{
+    if (m_rttyKeyed)
+    {
+        finishTx();
+    }
+    dropRttyTx(error);
+}
+
+bool MainControl::processRttyTx(Clock::time_point now, bool settingWritePending)
+{
+    std::optional<RttyRequest> request;
+    {
+        const std::lock_guard lock(m_txMutex);
+        request = m_rttyRequest;
+    }
+    if (!request || request->session != m_session)
+    {
+        return false;
+    }
+    const auto active = [this] {
+        const std::lock_guard lock(m_txMutex);
+        return !m_rttyRequest->cancelled && Clock::now() < m_rttyRequest->lease;
+    };
+    if (request->cancelled || now >= request->lease)
+    {
+        finishRttyTx(request->cancelled ? QString() : QStringLiteral("RTTY-Verbindung unterbrochen."));
+        return true;
+    }
+    if (!m_rttyKeyed)
+    {
+        if (now >= request->startDeadline)
+        {
+            finishRttyTx(QStringLiteral("RTTY-TX nicht bereit."));
+            return true;
+        }
+        if (settingWritePending || m_requested)
+        {
+            return false;
+        }
+        QString error;
+        if (!m_radio->txAudioReady() || m_ownedTx || currentPtt().id || m_externalTx || m_ftRadioSettingsActive)
+        {
+            error = QStringLiteral("TX ist belegt oder nicht bereit.");
+        }
+        else if (m_radio->transmitting())
+        {
+            error = QStringLiteral("Der IC-7610 sendet bereits.");
+        }
+        else if (static_cast<qint64>(m_radio->mainFrequency()) != request->dialHz)
+        {
+            error = QStringLiteral("MAIN wurde umgestimmt.");
+        }
+        else if (!m_radio->voiceTxMode(request->sideband))
+        {
+            error = QStringLiteral("RTTY-TX erfordert das gewählte Seitenband ohne DATA und Split.");
+        }
+        if (!error.isEmpty())
+        {
+            finishRttyTx(error);
+            return true;
+        }
+
+        applyDigitalCompressor(true);
+        if (!active())
+        {
+            return true;
+        }
+        m_rttyKeyed = true;
+        reportTx(QStringLiteral("starting"), true);
+        m_radio->setPtt(true);
+        if (!m_radio->transmitting())
+        {
+            finishRttyTx(QStringLiteral("Der IC-7610 hat TX nicht bestätigt."));
+            return true;
+        }
+        now = Clock::now();
+        m_txDeadline = now + latchTimeout;
+        m_nextAudio = now;
+        m_nextTxStatus = now + 1s;
+        reportTx(QStringLiteral("tx"), true);
+        emit rttyTxChanged(request->session, request->id, true, {});
+    }
+
+    if (now >= m_txDeadline)
+    {
+        finishRttyTx(QStringLiteral("RTTY-TX nach fünf Minuten beendet."));
+        return true;
+    }
+    if (m_rttyDrainUntil != Clock::time_point{})
+    {
+        if (now >= m_rttyDrainUntil)
+        {
+            finishRttyTx();
+        }
+        return true;
+    }
+    if (now >= m_nextAudio)
+    {
+        if (now - m_nextAudio > 75ms)
+        {
+            finishRttyTx(QStringLiteral("RTTY-Audiostrom unterbrochen."));
+            return true;
+        }
+
+        std::array<qint16, icom::txAudioBytes / sizeof(qint16)> samples{};
+        std::size_t count;
+        {
+            const std::lock_guard lock(m_txMutex);
+            count = m_rttyEncoder->read(samples);
+        }
+        if (!active())
+        {
+            return true;
+        }
+        if (count)
+        {
+            std::array<char, icom::txAudioBytes> packet{};
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                qToLittleEndian(samples[i], packet.data() + i * sizeof(samples[i]));
+            }
+            m_radio->sendTxAudio(packet);
+            m_nextAudio += 20ms;
+        }
+        if (count < samples.size())
+        {
+            m_rttyDrainUntil = m_nextAudio + icom::txAudioBuffer;
+            return true;
+        }
+    }
+    if (now >= m_nextTxStatus)
+    {
+        if (!m_radio->transmitting())
+        {
+            finishRttyTx(QStringLiteral("Der IC-7610 hat TX beendet."));
+            return true;
+        }
+        m_nextTxStatus = now + 1s;
+    }
+    else if (now >= m_nextTxMeter)
+    {
+        const auto budget = std::min(icom::txMeterTimeout,
+            std::chrono::floor<std::chrono::milliseconds>(m_nextAudio - Clock::now() - 2ms));
+        if (budget >= 7ms)
+        {
+            updateTxMeters(now, budget);
+        }
+    }
+    return true;
 }
 
 void MainControl::cancelPtt(quint32 id)
@@ -358,7 +577,7 @@ bool MainControl::processDigitalTx(Clock::time_point now, bool settingWritePendi
         {
             detail = "FT-TX erfordert MAIN in USB ohne DATA und ausgeschaltetes Split.";
         }
-        else if (!m_ftRadioSettingsActive || !m_compressorBeforeFt || m_radio->compressor() != 0)
+        else if (!m_ftRadioSettingsActive || !m_compressorBeforeDigital || m_radio->compressor() != 0)
         {
             detail = "TX-Kompressor ist für FT noch nicht ausgeschaltet.";
         }
@@ -590,7 +809,7 @@ void MainControl::setRadioSetting(quint64 session, int index, int value)
 {
     if (session == m_session && m_radio && m_txPhase == QStringLiteral("rx") &&
         index >= 0 && index < RadioSettingCount && value >= 0 && value <= radioSettings[index].maximum &&
-        (index != Compressor || (!m_ftRadioSettingsActive && !m_compressorBeforeFt)))
+        (index != Compressor || (!m_ftRadioSettingsActive && !m_compressorBeforeDigital)))
     {
         auto& setting = m_radioSettings[index];
         if (setting.value >= 0)
@@ -718,14 +937,14 @@ void MainControl::updateMainMode(qint64 now)
     }
 }
 
-int MainControl::applyFtCompressor()
+int MainControl::applyDigitalCompressor(bool active)
 {
     int current = m_radio->compressor();
-    if (!m_compressorBeforeFt)
+    if (!m_compressorBeforeDigital)
     {
-        m_compressorBeforeFt = current;
+        m_compressorBeforeDigital = current;
     }
-    const int target = m_ftRadioSettingsActive ? 0 : *m_compressorBeforeFt;
+    const int target = active ? 0 : *m_compressorBeforeDigital;
     if (current != target)
     {
         if (m_radio->transmitting())
@@ -739,9 +958,9 @@ int MainControl::applyFtCompressor()
             throw std::runtime_error("IC-7610 bestätigt den TX-Kompressorwert nicht.");
         }
     }
-    if (!m_ftRadioSettingsActive)
+    if (!active)
     {
-        m_compressorBeforeFt.reset();
+        m_compressorBeforeDigital.reset();
     }
     return current;
 }
@@ -787,7 +1006,7 @@ void MainControl::updateRadioSettings(qint64 now)
     if (next == m_radioSettings.end())
     {
         const auto compressor = m_radioSettings.begin() + Compressor;
-        next = (m_ftRadioSettingsActive || m_compressorBeforeFt) && now >= compressor->nextRead
+        next = (m_ftRadioSettingsActive || m_compressorBeforeDigital) && now >= compressor->nextRead
             ? compressor : std::ranges::min_element(m_radioSettings, {}, &SettingState::nextRead);
         if (now < next->nextRead)
         {
@@ -815,8 +1034,8 @@ void MainControl::updateRadioSettings(qint64 now)
     int value = -1;
     try
     {
-        value = index == Compressor && (m_ftRadioSettingsActive || m_compressorBeforeFt)
-            ? applyFtCompressor() : ((*m_radio).*command.read)();
+        value = index == Compressor && (m_ftRadioSettingsActive || m_compressorBeforeDigital)
+            ? applyDigitalCompressor(m_ftRadioSettingsActive) : ((*m_radio).*command.read)();
     }
     catch (const std::exception&)
     {
@@ -877,8 +1096,9 @@ void MainControl::updateRadio()
         const bool micGainDue = m_micGainDue && now >= *m_micGainDue;
         const bool settingWritePending = micGainDue || m_mainModePending ||
             std::ranges::any_of(m_radioSettings, [](const auto& setting) { return setting.requested.has_value(); });
-        const bool restoringVoiceSettings = !m_ftRadioSettingsActive && (m_compressorBeforeFt || m_usbFilterBeforeFt);
+        const bool restoringVoiceSettings = !m_ftRadioSettingsActive && (m_compressorBeforeDigital || m_usbFilterBeforeFt);
         if (processDigitalTx(Clock::now(), settingWritePending) ||
+            processRttyTx(Clock::now(), settingWritePending) ||
             processTx(Clock::now(), settingWritePending || restoringVoiceSettings))
         {
             return;
@@ -971,7 +1191,7 @@ void MainControl::updateRadio()
     }
     catch (const std::exception& error)
     {
-        const bool uncertainTx = m_ownedTx || (m_digitalTx && m_digitalTx->keyed) ||
+        const bool uncertainTx = m_ownedTx || m_rttyKeyed || (m_digitalTx && m_digitalTx->keyed) ||
             m_externalTx || m_txPhase == QStringLiteral("unknown");
         if (m_digitalTx)
         {
@@ -991,6 +1211,7 @@ void MainControl::updateRadio()
         {
             m_radio->releasePtt();
         }
+        dropRttyTx(QString::fromUtf8(error.what()));
         m_ownedTx = 0;
         m_radio.reset();
         for (int index = 0; index < RadioSettingCount; ++index)

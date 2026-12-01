@@ -24,6 +24,8 @@ Ein SSB-Signal taucht im Wasserfall auf. Du klickst es an, stimmst im Zoom fein 
 
 * vollständig integriert: FT4 und FT8, keine Zusatzprogramme erforderlich
 
+* vollständig integriert: RTTY, keine Zusatzprogramme erforderlich
+
 * zwei Spektren/Wasserfälle für optimale Auflösung und feinfühlige Abstimmung
 
 * Benutzeroberfläche läuft auf jedem Gerät: PC, Table, Smartphone usw.
@@ -114,6 +116,12 @@ Mit dem Fullband-Wasserfall findest du ein Signal, im Zoom stimmst du es fein ab
 3. Stelle die **Sendeleistung** ein, betätige **PTT** und sprich ins Mikrofon. Außerhalb von Eingabefeldern funktioniert auch die **Leertaste**.
 
 Bei Bedarf kannst du im **Setup** den **TX-Kompressor** zuschalten. Im Menü **Filter** stellst du die Empfangsbandbreite, die Rauschreduktion und das Notch-Filter ein.
+
+## RTTY-Empfang und Senden
+
+Wähle unter **Empfangsansicht** den Eintrag **RTTY**, um ITA2 mit 45,45 Baud und 170 Hz Shift zu dekodieren. Stimme MAIN so ab, dass die beiden Spuren im Audio-Wasserfall auf den Mark- und Space-Linien bei 1000 und 830 Hz liegen. Die Tasten neben dem Wasserfall, das Mausrad und die Pfeiltasten im fokussierten Wasserfall stimmen in 10-Hz-Schritten ab. **Reverse** vertauscht die beiden Töne. Der Browser speichert diese Einstellung.
+
+Mit **Start** kannst du live im Sendefeld tippen und senden. In Tipp-Pausen sendet der IC-7610 ITA2-LTRS-Diddles. **Vorlage senden** startet eine gespeicherte Nachricht oder reiht sie in die laufende Sendung ein. **Stop** bricht ab. Mit **§** endet die Sendung nach dem gepufferten Text. Unter **Vorlagen** speichert der Browser fünf Texte und beide Rufzeichen. TX-Pegel und Reverse werden beim Sendestart übernommen.
 
 ## FT4- und FT8-Betrieb
 

@@ -9,6 +9,7 @@
     <file>web/tx-audio.js</file>
     <file>web/tx-worklet.js</file>
     <file>web/ft-panel.js</file>
+    <file>web/rtty-panel.js</file>
     <file>web/dxcc.js</file>
     <file>web/dxcc-data.js</file>
     <file>web/dxcc-flags.png</file>

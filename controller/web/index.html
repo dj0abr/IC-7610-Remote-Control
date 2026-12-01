@@ -203,6 +203,7 @@
           <legend data-i18n>Empfangsansicht</legend>
           <label><input type="radio" name="receiver-view" value="zoom" checked> Zoom</label>
           <label><input type="radio" name="receiver-view" value="ft" disabled> FT4/FT8</label>
+          <label><input type="radio" name="receiver-view" value="rtty" disabled> RTTY</label>
           <button id="ft-clear" type="button" hidden data-i18n>Liste leeren</button>
         </fieldset>
         <section id="zoom" class="chart panel" aria-labelledby="zoom-title">
@@ -216,6 +217,51 @@
           <div class="waterfall-stack">
             <canvas data-waterfall aria-label="Wasserfall um MAIN" data-i18n="aria-label"></canvas>
             <canvas data-waterfall-overlay aria-hidden="true"></canvas>
+          </div>
+        </section>
+        <section id="rtty-panel" class="panel rtty-panel" aria-label="RTTY" hidden>
+          <header class="rtty-toolbar">
+            <span id="rtty-frequency" class="ft-frequency">MAIN</span>
+            <div class="rtty-controls">
+              <label><input id="rtty-reverse" type="checkbox"> Reverse</label>
+              <button id="rtty-clear" type="button" class="small-button" data-i18n>Text leeren</button>
+            </div>
+          </header>
+          <label for="rtty-text" data-i18n>Empfangstext</label>
+          <textarea id="rtty-text" readonly spellcheck="false"
+            title="Rufzeichen doppelklicken, um es für RTTY-Textvorlagen zu übernehmen" data-i18n="title"></textarea>
+          <div id="rtty-send-controls" class="rtty-send" hidden>
+            <label for="rtty-tx-text" data-i18n>Sendetext</label>
+            <textarea id="rtty-tx-text" readonly rows="3" spellcheck="false" autocomplete="off"
+              autocapitalize="off" aria-describedby="rtty-tx-status"></textarea>
+            <div class="rtty-controls rtty-send-toolbar">
+              <button id="rtty-tx-toggle" class="small-button" type="button" disabled data-i18n>Start</button>
+              <button id="rtty-preset-edit" class="small-button" type="button" aria-haspopup="dialog" data-i18n>Vorlagen</button>
+              <select id="rtty-preset-slot" aria-label="RTTY-Textvorlage" data-i18n="aria-label">
+                <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+                <option value="4">4</option><option value="5">5</option>
+              </select>
+              <button id="rtty-preset-send" class="small-button" type="button" disabled data-i18n>Vorlage senden</button>
+              <label class="rtty-tx-level"><span data-i18n>TX-Pegel</span>
+                <input id="rtty-tx-level" type="range" min="1" max="100" step="1" value="25">
+                <output id="rtty-tx-level-value" for="rtty-tx-level">25 %</output>
+              </label>
+            </div>
+            <p id="rtty-tx-status" role="status" hidden></p>
+          </div>
+          <div class="rtty-tuning">
+            <div class="rtty-waterfall">
+              <canvas id="rtty-waterfall" width="800" height="72" tabindex="0"
+                aria-keyshortcuts="ArrowLeft ArrowRight ArrowDown ArrowUp"
+                aria-label="RTTY-Wasserfall. Mit Mausrad oder Pfeiltasten in 10-Hz-Schritten abstimmen."
+                data-i18n="aria-label"></canvas>
+              <div class="rtty-tone" data-tone="Space" aria-hidden="true"><span></span></div>
+              <div class="rtty-tone" data-tone="Mark" aria-hidden="true"><span></span></div>
+            </div>
+            <div class="rtty-controls">
+              <button type="button" class="small-button" data-rtty-step="-1" disabled>−10 Hz</button>
+              <button type="button" class="small-button" data-rtty-step="1" disabled>+10 Hz</button>
+            </div>
           </div>
         </section>
         <section id="ft8-panel" class="ft8-panel" aria-label="FT4/FT8" hidden>
@@ -362,5 +408,23 @@
     </div>
   </main>
 
+  <dialog id="rtty-preset-editor" class="panel rtty-preset-editor" aria-labelledby="rtty-preset-title">
+    <form method="dialog">
+      <h2 id="rtty-preset-title" data-i18n>RTTY-Textvorlagen</h2>
+      <div class="rtty-preset-calls">
+        <label><span data-i18n>Eigenes Rufzeichen</span><input id="rtty-own-call" type="text" maxlength="24" spellcheck="false"></label>
+        <label><span data-i18n>Rufzeichen der Gegenstation</span><input id="rtty-other-call" type="text" maxlength="24" spellcheck="false"></label>
+      </div>
+      <p data-i18n>% fügt das eigene Rufzeichen ein, $ das der Gegenstation und &amp; einen Zeilenumbruch. § beendet die Sendung nach dem gepufferten Text.</p>
+      <div class="rtty-preset-list">
+        <label><span>1</span><textarea rows="2" maxlength="512" aria-label="Textvorlage 1" data-i18n="aria-label"></textarea></label>
+        <label><span>2</span><textarea rows="2" maxlength="512" aria-label="Textvorlage 2" data-i18n="aria-label"></textarea></label>
+        <label><span>3</span><textarea rows="2" maxlength="512" aria-label="Textvorlage 3" data-i18n="aria-label"></textarea></label>
+        <label><span>4</span><textarea rows="2" maxlength="512" aria-label="Textvorlage 4" data-i18n="aria-label"></textarea></label>
+        <label><span>5</span><textarea rows="2" maxlength="512" aria-label="Textvorlage 5" data-i18n="aria-label"></textarea></label>
+      </div>
+      <button class="small-button" data-i18n>Fertig</button>
+    </form>
+  </dialog>
 </body>
 </html>
