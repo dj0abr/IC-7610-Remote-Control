@@ -76,6 +76,16 @@ Unter **Filter → Notch** stehen **Aus**, **Man** und **Auto** zur Auswahl. Im 
 
 Die Empfangsausschnitte folgen dem [IARU-Region-1-HF-Bandplan](https://www.iaru-r1.org/wp-content/uploads/2019/08/hf_r1_bandplan.pdf). 10 m verwendet die gewünschten Anzeigeabschnitte 28–29 und 29–30 MHz. Der CB-Ausschnitt umfasst [alle 80 deutschen CB-Kanäle](https://www.bundesnetzagentur.de/865198). Die Ränder sind mit 5 bis 25 kHz Reserve schattiert. Bei 160 bis 12 m liegt die Mitte 15 kHz unter dem unteren Anzeigerand. Bei 10 m und CB liegt die Mitte innerhalb des Ausschnitts. Bei CB ist sie mit 26,620 MHz nahe am unteren Bandrand.
 
+### SSTV
+
+Die SSTV-Ansicht dekodiert Martin 1, Martin 2, Scottie 1, Scottie 2, Robot 36 und Robot 72 aus dem digitalen MAIN-Audio mit 12 kHz in USB oder LSB. Bei **Auto** identifiziert die VIS-Tonkennung die Betriebsart. Der Decoder kann außerdem anhand der Sync-Impulse in ein laufendes Bild einsteigen. Die empfangenen Zeilen erscheinen dann als Teilbild. Der Browser-Ton kann beim Empfang ausgeschaltet bleiben.
+
+Martin und Scottie übertragen 320 × 256 Pixel im RGB-Verfahren. Robot 36 und 72 übertragen 320 × 240 Pixel mit Helligkeits- und Farbdifferenzsignalen. Robot 36 verteilt die beiden Farbkomponenten auf benachbarte Zeilen. Der Decoder setzt jeweils beide Zeilen zusammen, sobald ihre Farbdaten vorliegen.
+
+Die **TX-Betriebsart** wird separat gewählt und bestimmt das Raster im Bildeditor sowie beim Upload. Nach Bestätigung aller Bildzeilen erzeugt das Backend PCM16-Mono bei 16 kHz und nutzt die PTT- und LAN-Audiosteuerung des IC-7610 wie bei RTTY. Die weiße Linie folgt der vom Audiostrom gemeldeten Zeile unter Berücksichtigung des Sendepuffers. Sie erscheint nach der Moduskennung und verschwindet bei Ende oder Abbruch.
+
+Der SSTV-Codec und der Bildeditor gehen auf `QO100_TRX2` zurück. Die Tonfolgen und Zeitwerte beruhen auf den von N7CXI dokumentierten Betriebsarten. [SSTV-Spezifikation von N7CXI](https://www.classicsstv.com/downloads/daytonpaper.pdf)
+
 ### FT4 und FT8
 
 Unter **Empfangsansicht → FT4/FT8** erscheinen Wasserfall, UTC-Slotfortschritt, alle Decodes und die Nachrichten mit eigenem Rufzeichen. Beim Öffnen, bei Betriebsart- oder Bandwechsel stimmt MAIN auf die hinterlegte Standardfrequenz ab. **CQ-only** filtert die obere Liste.
@@ -125,6 +135,9 @@ Das Backend lauscht auf `127.0.0.1:50020` (TCP). Nachrichten sind UTF-8-JSON-Obj
 - `{"op":"audio_output","output":"browser"}` schaltet Browser-Audio ein. `off` schaltet den Ton aus. Eine neue TCP-Verbindung beginnt mit ausgeschaltetem Ton.
 - `{"type":"audio","pcm":"…"}` enthält genau 960 Mono-Samples in PCM16 Little Endian, Base64-kodiert. `{"type":"audio-reset"}` verwirft gepuffertes Browser-Audio, etwa beim Wechsel der I/Q-Mitte.
 - `{"op":"ptt","action":"start","id":1,"mode":"toggle"}` fordert Rast-PTT mit Fünf-Minuten-Timeout an. `hold` ist der Standardmodus. `keepalive` und `stop` verwenden dieselbe ID. `{"op":"tx_audio","id":1,"pcm":"…"}` übergibt einen Base64-kodierten Block mit 320 PCM16-Mono-Samples bei 16 kHz. `{"type":"tx","phase":"tx","ready":true,"text":""}` meldet bestätigtes TX. Die Phase `rx` meldet bestätigten Empfang.
+
+- `sstv_mode` wählt `auto`, `M1`, `M2`, `S1`, `S2`, `R36`, `R72` oder `off`. `sstv_step` stimmt MAIN mit `steps` in 10-Hz-Schritten ab. Auf `sstv-begin` folgen `sstv-line` mit Zeilennummer und Base64-kodiertem RGB24 sowie `sstv-end`.
+- `sstv_tx_prepare` übergibt `id`, `mode` (`M1`, `M2`, `S1`, `S2`, `R36` oder `R72`), `dial_hz` und `level` (1–100). Nach `sstv-tx-upload` mit `next_row` sendet der Browser vier aufeinanderfolgende `sstv_tx_chunk` mit je zwei Base64-kodierten RGB24-Zeilen. Nach Bestätigung aller Zeilen (240 bei Robot, sonst 256) fordert `sstv_tx_start` PTT an. `sstv_tx_keepalive` und `sstv_tx_stop` verwenden dieselbe ID. `sstv-tx-state` meldet Beginn, Ende oder Fehler. `sstv-tx-progress` meldet während der Bildausgabe die aktuelle Zeile als nullbasierte `row`.
 
 ### Browser-WebSocket
 

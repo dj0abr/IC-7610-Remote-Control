@@ -121,6 +121,10 @@ bool isCommand(const QJsonObject& object)
         op == QStringLiteral("rtty_rx") || op == QStringLiteral("rtty_step") ||
         op == QStringLiteral("rtty_tx_start") || op == QStringLiteral("rtty_tx_write") ||
         op == QStringLiteral("rtty_tx_stop") || op == QStringLiteral("rtty_tx_keepalive") ||
+        op == QStringLiteral("sstv_mode") || op == QStringLiteral("sstv_step") ||
+        op == QStringLiteral("sstv_tx_prepare") || op == QStringLiteral("sstv_tx_chunk") ||
+        op == QStringLiteral("sstv_tx_start") || op == QStringLiteral("sstv_tx_stop") ||
+        op == QStringLiteral("sstv_tx_keepalive") ||
         op == QStringLiteral("ft_mode") || op == QStringLiteral("ft_config") ||
         op == QStringLiteral("ft_qrz_key") || op == QStringLiteral("ft_auto") || op == QStringLiteral("ft_cq") ||
         op == QStringLiteral("ft_start_qso") || op == QStringLiteral("ft_abort") || op == QStringLiteral("ft_free_text");
@@ -426,6 +430,8 @@ constexpr Asset assets[] = {
     {"/tx-worklet.js", ":/web/tx-worklet.js", "text/javascript; charset=utf-8"},
     {"/ft-panel.js", ":/web/ft-panel.js", "text/javascript; charset=utf-8"},
     {"/rtty-panel.js", ":/web/rtty-panel.js", "text/javascript; charset=utf-8"},
+    {"/sstv-panel.js", ":/web/sstv-panel.js", "text/javascript; charset=utf-8"},
+    {"/sstv-image-editor.js", ":/web/sstv-image-editor.js", "text/javascript; charset=utf-8"},
     {"/dxcc.js", ":/web/dxcc.js", "text/javascript; charset=utf-8"},
     {"/dxcc-data.js", ":/web/dxcc-data.js", "text/javascript; charset=utf-8"},
     {"/dxcc-flags.png", ":/web/dxcc-flags.png", "image/png"},

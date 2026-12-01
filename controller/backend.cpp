@@ -4,6 +4,7 @@
 #include "main-control.hpp"
 #include "rtty/rtty.hpp"
 #include "ssb-demod.hpp"
+#include "sstv/sstv.hpp"
 
 #include <libft8/libft8.hpp>
 
@@ -26,6 +27,7 @@
 #include <QTimer>
 #include <QtEndian>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <deque>
 #include <csignal>
@@ -47,13 +49,22 @@ constexpr int spectrumFps = 20;
 constexpr int audioFrameSamples = SsbDemodulator::audioRate / 50;
 constexpr qint64 streamQueueLimit = 128 * 1024;
 constexpr qint64 mainStepHz = 50;
-constexpr qint64 rttyStepHz = 10;
+constexpr qint64 digitalStepHz = 10;
+constexpr int sstvRowsPerChunk = 2;
+constexpr int sstvRowsPerBatch = 8;
+constexpr qint64 sstvHighestToneHz = 2300;
+constexpr auto sstvUploadTimeout = std::chrono::seconds(8);
 constexpr qint64 iqPerFtSample = SsbDemodulator::inputRate / ft8::sample_rate;
 constexpr int maxQrzKeyBytes = 256;
 static_assert(SsbDemodulator::inputRate % ft8::sample_rate == 0);
 static_assert(RxAudioFilter::sampleRate == ft8::sample_rate);
 namespace rtty = kmcontrol::rtty;
+namespace sstv = kmcontrol::sstv;
 static_assert(RxAudioFilter::sampleRate == rtty::sample_rate);
+static_assert(RxAudioFilter::sampleRate == sstv::sample_rate);
+static_assert(sstv::height % sstvRowsPerBatch == 0);
+static_assert(sstv::robot_height % sstvRowsPerBatch == 0);
+static_assert(sstvRowsPerBatch % sstvRowsPerChunk == 0);
 volatile std::sig_atomic_t stopRequested = 0;
 
 void requestStop(int)
@@ -65,6 +76,39 @@ using Sideband = SsbDemodulator::Sideband;
 using NotchMode = RxNotch::Mode;
 
 const QStringList notchModes{QStringLiteral("off"), QStringLiteral("manual"), QStringLiteral("auto")};
+
+constexpr std::array sstvModes{
+    std::pair{"M1", sstv::Mode::martin_m1},
+    std::pair{"M2", sstv::Mode::martin_m2},
+    std::pair{"S1", sstv::Mode::scottie_1},
+    std::pair{"S2", sstv::Mode::scottie_2},
+    std::pair{"R36", sstv::Mode::robot_36},
+    std::pair{"R72", sstv::Mode::robot_72},
+};
+
+std::optional<sstv::Mode> parseSstvMode(const QString& mode)
+{
+    for (const auto& [code, candidate] : sstvModes)
+    {
+        if (mode == QLatin1String(code))
+        {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
+QString sstvModeName(sstv::Mode mode)
+{
+    for (const auto& [code, candidate] : sstvModes)
+    {
+        if (mode == candidate)
+        {
+            return QString::fromLatin1(code);
+        }
+    }
+    return {};
+}
 
 std::optional<ft8::Mode> parseFtMode(const QString& mode)
 {
@@ -365,14 +409,15 @@ public:
         connect(m_mainControl, &MainControl::txMetersChanged, this, &Backend::updateTxMeters);
         connect(m_mainControl, &MainControl::txChanged, this, &Backend::updateTx);
         connect(m_mainControl, &MainControl::digitalTxReported, this, &Backend::reportFtRadio);
-        connect(m_mainControl, &MainControl::rttyTxChanged, this, &Backend::reportRttyTx);
+        connect(m_mainControl, &MainControl::streamTxChanged, this, &Backend::reportStreamTx);
+        connect(m_mainControl, &MainControl::sstvTxProgress, this, &Backend::reportSstvTxProgress);
         m_mainThread.start();
     }
 
     ~Backend() override
     {
         m_mainControl->cancelPtt();
-        cancelRttyTx();
+        cancelStreamTx();
         stopFt();
         if (m_gui)
         {
@@ -475,6 +520,7 @@ private:
             sendRxFilter();
             sendFtState();
             sendRttyState();
+            sendSstvState();
             startMainControl();
         }
     }
@@ -505,15 +551,27 @@ private:
                 selectRtty(request);
                 continue;
             }
-            if (operation == QStringLiteral("rtty_step"))
+            if (operation == QStringLiteral("sstv_mode"))
             {
-                if (m_rttyDemodulating && !m_clientPttId && !m_rttyTxId)
+                selectSstv(request.value(QStringLiteral("mode")).toString());
+                continue;
+            }
+            if (operation.startsWith(QStringLiteral("sstv_tx_")))
+            {
+                handleSstvTx(operation, request);
+                continue;
+            }
+            if (operation == QStringLiteral("rtty_step") || operation == QStringLiteral("sstv_step"))
+            {
+                const bool receiving = operation == QStringLiteral("sstv_step")
+                    ? m_sstvDemodulating : m_rttyDemodulating;
+                if (receiving && !m_clientPttId && !streamTxBusy())
                 {
-                    stepMain(request.value(QStringLiteral("steps")).toInt(), rttyStepHz);
+                    stepMain(request.value(QStringLiteral("steps")).toInt(), digitalStepHz);
                 }
                 continue;
             }
-            if ((m_rxPaused || m_clientPttId || m_rttyTxId) &&
+            if ((m_rxPaused || m_clientPttId || streamTxBusy()) &&
                 (operation == QStringLiteral("band") || operation == QStringLiteral("set_main") ||
                  operation == QStringLiteral("step_main") || operation == QStringLiteral("setup")))
             {
@@ -546,7 +604,7 @@ private:
             if (operation == QStringLiteral("sideband"))
             {
                 const auto band = request.value(QStringLiteral("band"));
-                if (!m_rttyTxId && (band.isUndefined() || (m_desired && band.toString() == m_desired->id)))
+                if (!streamTxBusy() && (band.isUndefined() || (m_desired && band.toString() == m_desired->id)))
                 {
                     selectSideband(request.value(QStringLiteral("mode")).toString());
                 }
@@ -871,7 +929,7 @@ private:
     bool ftCanTransmit() const
     {
         return m_ft && ftStationConfigured() && m_ftDemodulating && m_mainConfirmed &&
-            m_txReady && !m_rxPaused && !m_clientPttId && !m_rttyTxId &&
+            m_txReady && !m_rxPaused && !m_clientPttId && !streamTxBusy() &&
             !m_ftRadio && m_active && m_active == m_desired && m_active->id != QStringLiteral("cb") &&
             m_mainHz >= m_active->lowHz && m_mainHz + ftTxOffset() + 70 <= m_active->highHz;
     }
@@ -944,7 +1002,7 @@ private:
         }
         if (mode != m_ftMode)
         {
-            if (mode && (m_rxPaused || m_clientPttId || m_ftRadio || m_rttyTxId))
+            if (mode && (m_rxPaused || m_clientPttId || m_ftRadio || streamTxBusy()))
             {
                 ftReply(request, false, QStringLiteral("Betriebsart kann während TX nicht geändert werden."));
                 return;
@@ -953,6 +1011,10 @@ private:
             {
                 m_rtty.reset();
                 sendRttyState();
+            }
+            if (mode && m_sstv)
+            {
+                setSstvMode(QStringLiteral("off"));
             }
             setFtMode(mode);
         }
@@ -1009,10 +1071,14 @@ private:
         {
             return;
         }
-        if (m_rttyTxId)
+        if (streamTxBusy())
         {
             sendRttyState();
             return;
+        }
+        if (enabled.toBool() && m_sstv)
+        {
+            setSstvMode(QStringLiteral("off"));
         }
         if (enabled.toBool() && m_ftMode)
         {
@@ -1054,15 +1120,17 @@ private:
               {QStringLiteral("ok"), ok}, {QStringLiteral("text"), text}});
     }
 
-    bool rttyCanTransmit(qint64 dialHz) const
+    bool streamTxBusy() const { return m_rttyTxId || m_sstvTxId; }
+
+    bool canStreamTx(qint64 dialHz, qint64 highestToneHz) const
     {
-        if (!m_rttyDemodulating || m_ftMode || m_ftRadio || m_clientPttId || m_rttyTxId ||
+        if (m_ftMode || m_ftRadio || m_clientPttId || streamTxBusy() ||
             !m_txReady || m_rxPaused || !m_mainConfirmed || dialHz != m_mainHz ||
             !m_active || m_active != m_desired || m_active->id == QStringLiteral("cb"))
         {
             return false;
         }
-        const qint64 toneEdge = dialHz + (m_sideband == Sideband::Usb ? rtty::mark_hz : -qint64(rtty::mark_hz));
+        const qint64 toneEdge = dialHz + (m_sideband == Sideband::Usb ? highestToneHz : -highestToneHz);
         return std::min(dialHz, toneEdge) >= m_active->lowHz &&
                std::max(dialHz, toneEdge) <= m_active->highHz;
     }
@@ -1081,7 +1149,7 @@ private:
         {
             if (id == m_rttyTxId)
             {
-                m_mainControl->controlRttyTx(m_mainSession, id, operation == QStringLiteral("rtty_tx_stop"));
+                m_mainControl->controlStreamTx(m_mainSession, id, operation == QStringLiteral("rtty_tx_stop"));
             }
             return;
         }
@@ -1110,7 +1178,8 @@ private:
             {
                 const auto level = request.value(QStringLiteral("level")).toInt(-1);
                 const auto dial = request.value(QStringLiteral("dial_hz")).toDouble();
-                if (level < 1 || level > 100 || dial != m_mainHz || !rttyCanTransmit(m_mainHz))
+                if (level < 1 || level > 100 || dial != m_mainHz ||
+                    !m_rttyDemodulating || !canStreamTx(m_mainHz, rtty::mark_hz))
                 {
                     rttyTxReply(request, false, QStringLiteral("RTTY-TX nicht bereit."));
                     return;
@@ -1129,7 +1198,7 @@ private:
                 if (accepted)
                 {
                     const auto sideband = m_sideband == Sideband::Usb ? icom::Sideband::Usb : icom::Sideband::Lsb;
-                    if (!m_mainControl->openRttyTx(m_mainSession, id, m_mainHz, sideband, std::move(encoder)))
+                    if (!m_mainControl->openStreamTx(m_mainSession, id, m_mainHz, sideband, std::move(encoder)))
                     {
                         rttyTxReply(request, false, QStringLiteral("RTTY-TX nicht bereit."));
                         return;
@@ -1154,27 +1223,252 @@ private:
         }
     }
 
-    void reportRttyTx(quint64 session, quint32 id, bool sending, const QString& error)
+    void reportStreamTx(quint64 session, quint32 id, bool isSstv, bool sending, const QString& error)
     {
-        if (session != m_mainSession || id != m_rttyTxId)
+        auto& currentId = isSstv ? m_sstvTxId : m_rttyTxId;
+        if (session != m_mainSession || id != currentId)
         {
             return;
         }
         if (!sending)
         {
-            m_rttyTxId = 0;
+            currentId = 0;
         }
-        send({{QStringLiteral("type"), QStringLiteral("rtty-tx-state")},
-              {QStringLiteral("id"), static_cast<qint64>(id)},
-              {QStringLiteral("sending"), sending}, {QStringLiteral("text"), error}});
+        const auto type = isSstv ? QStringLiteral("sstv-tx-state") : QStringLiteral("rtty-tx-state");
+        send({{QStringLiteral("type"), type},
+              {QStringLiteral("id"), static_cast<double>(id)}, {QStringLiteral("sending"), sending},
+              {QStringLiteral("text"), error}});
     }
 
-    void cancelRttyTx()
+    void reportSstvTxProgress(quint64 session, quint32 id, unsigned row)
     {
-        if (m_rttyTxId)
+        if (session == m_mainSession && id == m_sstvTxId)
         {
-            m_mainControl->controlRttyTx(m_mainSession, m_rttyTxId, true);
+            send({{QStringLiteral("type"), QStringLiteral("sstv-tx-progress")},
+                  {QStringLiteral("id"), static_cast<double>(id)},
+                  {QStringLiteral("row"), static_cast<int>(row)}});
         }
+    }
+
+    void cancelStreamTx()
+    {
+        if (const auto id = m_sstvTxId ? m_sstvTxId : m_rttyTxId)
+        {
+            m_mainControl->controlStreamTx(m_mainSession, id, true);
+        }
+        m_sstvUpload.reset();
+    }
+
+    void sendSstvState()
+    {
+        send({{QStringLiteral("type"), QStringLiteral("sstv-state")},
+              {QStringLiteral("mode"), m_sstvMode},
+              {QStringLiteral("receiving"), m_sstvDemodulating}});
+    }
+
+    void selectSstv(const QString& mode)
+    {
+        const bool enabled = mode == QStringLiteral("auto") || parseSstvMode(mode).has_value();
+        if ((!enabled && mode != QStringLiteral("off")) || streamTxBusy() ||
+            (enabled && (m_rxPaused || m_clientPttId || m_ftRadio)))
+        {
+            sendSstvState();
+            return;
+        }
+        if (enabled && m_ftMode)
+        {
+            setFtMode(std::nullopt);
+            sendFtState();
+        }
+        if (enabled && m_rtty)
+        {
+            m_rtty.reset();
+            sendRttyState();
+        }
+        setSstvMode(mode);
+    }
+
+    void setSstvMode(const QString& mode)
+    {
+        if (mode == m_sstvMode)
+        {
+            sendSstvState();
+            return;
+        }
+        m_sstvUpload.reset();
+        if (m_sstv)
+        {
+            m_sstv->reset();
+        }
+        m_sstvMode = mode;
+        if (mode == QStringLiteral("off"))
+        {
+            m_sstv.reset();
+        }
+        else
+        {
+            m_sstv = std::make_unique<sstv::Decoder>(sstv::Decoder::Callbacks{
+                [this](sstv::Frame frame) {
+                    send({{QStringLiteral("type"), QStringLiteral("sstv-begin")},
+                          {QStringLiteral("mode"), sstvModeName(frame.mode)},
+                          {QStringLiteral("partial"), frame.partial}});
+                },
+                [this](const sstv::Line& line) {
+                    const QByteArray rgb(reinterpret_cast<const char*>(line.rgb.data()), line.rgb.size());
+                    send({{QStringLiteral("type"), QStringLiteral("sstv-line")},
+                          {QStringLiteral("row"), static_cast<int>(line.index)},
+                          {QStringLiteral("rgb"), QString::fromLatin1(rgb.toBase64())},
+                          {QStringLiteral("locked"), line.synchronized},
+                          {QStringLiteral("offset_hz"), qRound(line.frequency_offset_hz)}});
+                },
+                [this](bool complete) {
+                    send({{QStringLiteral("type"), QStringLiteral("sstv-end")},
+                          {QStringLiteral("complete"), complete}});
+                },
+            }, parseSstvMode(mode));
+        }
+        // The retiring decoder was already closed above, and a new one starts clean.
+        m_sstvDemodulating = false;
+        updateDemodulator();
+        if (!m_sstvDemodulating)
+        {
+            sendSstvState();
+        }
+    }
+
+    struct SstvUpload
+    {
+        quint32 id;
+        qint64 dialHz;
+        Sideband sideband;
+        sstv::Mode mode;
+        int level;
+        std::chrono::steady_clock::time_point deadline;
+        int nextRow = 0;
+        sstv::Image image{};
+    };
+
+    void handleSstvTx(const QString& operation, const QJsonObject& request)
+    {
+        const double value = request.value(QStringLiteral("id")).toDouble();
+        if (!std::isfinite(value) || value < 1 || value > std::numeric_limits<quint32>::max() ||
+            std::floor(value) != value)
+        {
+            return;
+        }
+        const auto id = static_cast<quint32>(value);
+        const auto progress = [this, value](int row) {
+            send({{QStringLiteral("type"), QStringLiteral("sstv-tx-upload")},
+                  {QStringLiteral("id"), value}, {QStringLiteral("next_row"), row}});
+        };
+        const auto fail = [this, id, value](const QString& error) {
+            if (m_sstvUpload && m_sstvUpload->id == id)
+            {
+                m_sstvUpload.reset();
+            }
+            send({{QStringLiteral("type"), QStringLiteral("sstv-tx-state")},
+                  {QStringLiteral("id"), value}, {QStringLiteral("sending"), false},
+                  {QStringLiteral("text"), error}});
+        };
+
+        if (operation == QStringLiteral("sstv_tx_stop") || operation == QStringLiteral("sstv_tx_keepalive"))
+        {
+            const bool stop = operation == QStringLiteral("sstv_tx_stop");
+            if (id == m_sstvTxId)
+            {
+                m_mainControl->controlStreamTx(m_mainSession, id, stop);
+            }
+            else if (stop && m_sstvUpload && id == m_sstvUpload->id)
+            {
+                m_sstvUpload.reset();
+            }
+            return;
+        }
+
+        if (m_sstvTxId)
+        {
+            return;
+        }
+        if (operation == QStringLiteral("sstv_tx_prepare"))
+        {
+            const auto selection = request.value(QStringLiteral("mode"));
+            const auto mode = selection.isUndefined()
+                ? std::optional{parseSstvMode(m_sstvMode).value_or(sstv::Mode::martin_m1)}
+                : parseSstvMode(selection.toString());
+            if (!mode)
+            {
+                fail(QStringLiteral("Unbekannte SSTV-Sendebetriebsart."));
+                return;
+            }
+            const int level = request.value(QStringLiteral("level")).toInt();
+            const auto dial = request.value(QStringLiteral("dial_hz")).toDouble();
+            if (level < 1 || level > 100 || dial != m_mainHz ||
+                !m_sstvDemodulating || !canStreamTx(m_mainHz, sstvHighestToneHz))
+            {
+                fail(QStringLiteral("SSTV-TX nicht bereit."));
+                return;
+            }
+            m_sstvUpload = std::make_unique<SstvUpload>(id, m_mainHz, m_sideband, *mode, level,
+                                                       std::chrono::steady_clock::now() + sstvUploadTimeout);
+            progress(0);
+            return;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        if (!m_sstvUpload || id != m_sstvUpload->id || now >= m_sstvUpload->deadline)
+        {
+            fail(QStringLiteral("SSTV-Bildübertragung unterbrochen."));
+            return;
+        }
+        auto& upload = *m_sstvUpload;
+        const auto rows = static_cast<int>(sstv::image_height(upload.mode));
+        if (operation == QStringLiteral("sstv_tx_chunk"))
+        {
+            const int row = request.value(QStringLiteral("row")).toInt(-1);
+            const auto rgb = QByteArray::fromBase64(request.value(QStringLiteral("rgb")).toString().toLatin1(),
+                                                    QByteArray::AbortOnBase64DecodingErrors);
+            constexpr auto lineBytes = static_cast<int>(sstv::RgbLine{}.size());
+            if (row != upload.nextRow || row + sstvRowsPerChunk > rows ||
+                rgb.size() != sstvRowsPerChunk * lineBytes)
+            {
+                fail(QStringLiteral("Ungültige SSTV-Bilddaten."));
+                return;
+            }
+            for (int i = 0; i < sstvRowsPerChunk; ++i)
+            {
+                std::copy_n(rgb.constData() + i * lineBytes, lineBytes, upload.image[row + i].begin());
+            }
+            upload.nextRow += sstvRowsPerChunk;
+            upload.deadline = now + sstvUploadTimeout;
+            if (upload.nextRow % sstvRowsPerBatch == 0)
+            {
+                progress(upload.nextRow);
+            }
+            return;
+        }
+        if (operation != QStringLiteral("sstv_tx_start"))
+        {
+            return;
+        }
+        if (upload.nextRow != rows)
+        {
+            fail(QStringLiteral("Ungültige SSTV-Bilddaten."));
+            return;
+        }
+        if (!m_sstvDemodulating || upload.sideband != m_sideband || !canStreamTx(upload.dialHz, sstvHighestToneHz))
+        {
+            fail(QStringLiteral("SSTV-TX nicht bereit."));
+            return;
+        }
+        const auto sideband = m_sideband == Sideband::Usb ? icom::Sideband::Usb : icom::Sideband::Lsb;
+        auto encoder = std::make_unique<sstv::Encoder>(upload.mode, upload.image, upload.level, icom::txAudioRate);
+        if (!m_mainControl->openStreamTx(m_mainSession, id, upload.dialHz, sideband, std::move(encoder)))
+        {
+            fail(QStringLiteral("SSTV-TX nicht bereit."));
+            return;
+        }
+        m_sstvTxId = id;
+        m_sstvUpload.reset();
     }
 
     bool saveFtStation(const ft8::Config& config, int level)
@@ -1655,8 +1949,8 @@ private:
     void startMainControl()
     {
         m_mainControl->cancelPtt();
-        cancelRttyTx();
-        m_rttyTxId = 0;
+        cancelStreamTx();
+        m_rttyTxId = m_sstvTxId = 0;
         cancelFtRadio();
         m_ftRadio.reset();
         m_clientPttId = 0;
@@ -1696,7 +1990,7 @@ private:
             if (action == QStringLiteral("start"))
             {
                 const auto mode = request.value(QStringLiteral("mode")).toString(QStringLiteral("hold"));
-                if (!m_txReady || m_rxPaused || m_clientPttId || m_ftRadio || m_rttyTxId ||
+                if (!m_txReady || m_rxPaused || m_clientPttId || m_ftRadio || streamTxBusy() ||
                     m_ftState != ft8::State::Receiving || m_ftAuto != ft8::AutoMode::Off)
                 {
                     return;
@@ -1736,7 +2030,7 @@ private:
 
     void requestRadioSetting(const QString& operation, const QJsonObject& request)
     {
-        if (m_rxPaused || m_clientPttId || m_rttyTxId)
+        if (m_rxPaused || m_clientPttId || streamTxBusy())
         {
             return;
         }
@@ -1863,9 +2157,15 @@ private:
     {
         const bool frequencyChanged = hz != m_mainHz;
         const bool confirmationChanged = confirmed != m_mainConfirmed;
+        const auto dialDelta = hz - m_mainHz;
+        const bool sstvFineTune = m_sstvDemodulating && frequencyChanged && std::abs(dialDelta) <= 100;
+        if (sstvFineTune)
+        {
+            m_sstv->retune(m_sideband == Sideband::Usb ? dialDelta : -dialDelta);
+        }
         if (frequencyChanged)
         {
-            cancelRttyTx();
+            cancelStreamTx();
             stopFt();
         }
         else if (!confirmed && m_ft && m_ftTxAuthorized)
@@ -1876,7 +2176,7 @@ private:
         m_mainHz = hz;
         if (frequencyChanged || confirmationChanged)
         {
-            updateDemodulator(frequencyChanged);
+            updateDemodulator(frequencyChanged, sstvFineTune);
             startFt();
             sendFtState();
         }
@@ -1893,7 +2193,7 @@ private:
         }
     }
 
-    void updateDemodulator(bool reset = true)
+    void updateDemodulator(bool reset = true, bool sstvFineTune = false)
     {
         const qint64 offset = m_mainHz - m_center;
         const bool usable = !m_rxPaused && m_active && m_active == m_desired && m_mainHz > 0;
@@ -1901,6 +2201,16 @@ private:
         const bool digitalUsable = usable && std::abs(offset) + RxFilterSettings::maximumHz <= Spectrum::usableHalfWidthHz;
         const bool ftReceiving = digitalUsable && m_ftMode;
         const bool rttyReceiving = digitalUsable && m_rtty;
+        const bool sstvReceiving = digitalUsable && m_sstv;
+        const bool sstvTransition = sstvReceiving != m_sstvDemodulating;
+        if (m_sstvDemodulating && !sstvReceiving)
+        {
+            m_sstvUpload.reset();
+        }
+        if (m_sstv && m_sstvDemodulating && (!sstvReceiving || (reset && !sstvFineTune)))
+        {
+            m_sstv->reset();
+        }
         if (m_rttyDemodulating && (reset || !rttyReceiving))
         {
             resetRtty();
@@ -1913,9 +2223,9 @@ private:
                 send({{QStringLiteral("type"), QStringLiteral("audio-reset")}});
             }
         }
-        if (receiving || ftReceiving || rttyReceiving)
+        if (receiving || ftReceiving || rttyReceiving || sstvReceiving)
         {
-            if (reset || (!m_demodulating && !m_ftDemodulating && !m_rttyDemodulating))
+            if (reset || (!m_demodulating && !m_ftDemodulating && !m_rttyDemodulating && !m_sstvDemodulating))
             {
                 const auto sideband = m_ftMode ? Sideband::Usb : m_sideband;
                 m_demodulator.tune(static_cast<int>(offset), sideband);
@@ -1932,6 +2242,11 @@ private:
         m_demodulating = receiving;
         m_ftDemodulating = ftReceiving;
         m_rttyDemodulating = rttyReceiving;
+        m_sstvDemodulating = sstvReceiving;
+        if (sstvTransition)
+        {
+            sendSstvState();
+        }
         publishNotchFrequency();
     }
 
@@ -2001,12 +2316,14 @@ private:
         m_mainConfirmed = false;
         m_streamAudio = false;
         m_mainControl->cancelPtt();
-        cancelRttyTx();
-        m_rttyTxId = 0;
+        cancelStreamTx();
+        m_rttyTxId = m_sstvTxId = 0;
         stopFt();
         m_ftMode.reset();
         m_rtty.reset();
         m_rttyReverse = false;
+        m_sstv.reset();
+        m_sstvMode = QStringLiteral("off");
         m_ftPoll.stop();
         setVoiceEffectsForFt();
         m_clientPttId = 0;
@@ -2323,15 +2640,20 @@ private:
             return;
         }
         m_iqClock.establishOrigin(received, endAudioSample);
-        if (m_demodulating || m_ftDemodulating || m_rttyDemodulating)
+        if (m_demodulating || m_ftDemodulating || m_rttyDemodulating || m_sstvDemodulating)
         {
             if (std::exchange(m_iqGap, false))
             {
                 resetRtty();
+                if (m_sstvDemodulating)
+                {
+                    m_sstv->reset();
+                }
                 m_demodulator.tune(static_cast<int>(m_mainHz - m_center), m_ftMode ? Sideband::Usb : m_sideband);
             }
             const auto firstInput = firstIq - m_demodulator.pendingIqSamples();
-            sendBrowserAudio(m_demodulator.process(data, length, m_demodulating, m_ftDemodulating || m_rttyDemodulating));
+            const bool digital = m_ftDemodulating || m_rttyDemodulating || m_sstvDemodulating;
+            sendBrowserAudio(m_demodulator.process(data, length, m_demodulating, digital));
             if (m_ftDemodulating)
             {
                 submitFtAudio(firstInput, m_demodulator.digitalAudio());
@@ -2347,6 +2669,15 @@ private:
                           {QStringLiteral("text"), QString::fromLatin1(m_rttyText)}});
                     m_rttyText.clear();
                 }
+            }
+            else if (m_sstvDemodulating)
+            {
+                const auto audio = m_demodulator.digitalAudio();
+                m_sstvPcm.resize(audio.size());
+                std::ranges::transform(audio, m_sstvPcm.begin(), [](float sample) {
+                    return static_cast<std::int16_t>(std::lround(std::clamp(sample * 32768.0f, -32768.0f, 32767.0f)));
+                });
+                m_sstv->push(m_sstvPcm.data(), m_sstvPcm.size());
             }
             publishNotchFrequency();
         }
@@ -2468,6 +2799,12 @@ private:
     bool m_txReady = false;
     quint32 m_clientPttId = 0;
     quint32 m_rttyTxId = 0;
+    bool m_sstvDemodulating = false;
+    QString m_sstvMode = QStringLiteral("off");
+    std::unique_ptr<sstv::Decoder> m_sstv;
+    std::vector<std::int16_t> m_sstvPcm;
+    std::unique_ptr<SstvUpload> m_sstvUpload;
+    quint32 m_sstvTxId = 0;
 };
 }
 

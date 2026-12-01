@@ -40,11 +40,14 @@ endif()
 add_library(icom-lan STATIC icom-lan.cpp)
 target_compile_options(icom-lan PRIVATE -Wall -Wextra -Wpedantic)
 
+add_library(sstv-codec STATIC sstv/decoder.cpp sstv/encoder.cpp)
+target_compile_options(sstv-codec PRIVATE -Wall -Wextra -Wpedantic)
+
 find_package(libft8 0.3.1 CONFIG REQUIRED HINTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../ft8/libft8/build/install")
 add_executable(kmcontrol-backend backend.cpp main-control.cpp spectrum.cpp ssb-demod.cpp
     rx-audio-filter.cpp rx-notch.cpp rtty/decoder.cpp rtty/encoder.cpp)
 target_link_libraries(kmcontrol-backend PRIVATE Qt5::Core Qt5::Network PkgConfig::FFTW LiquidDSP
-    ${SPEEXDSP_TARGET} icom-lan libft8::libft8)
+    ${SPEEXDSP_TARGET} icom-lan libft8::libft8 sstv-codec)
 target_compile_options(kmcontrol-backend PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(kmcontrol-backend PROPERTIES INSTALL_RPATH "$ORIGIN")
 
@@ -68,4 +71,9 @@ if(BUILD_TESTING)
     add_executable(rtty-codec-test tests/rtty-codec.cpp rtty/decoder.cpp rtty/encoder.cpp)
     target_compile_options(rtty-codec-test PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME rtty-codec COMMAND rtty-codec-test)
+    add_executable(sstv-codec-test tests/sstv-codec.cpp)
+    target_include_directories(sstv-codec-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(sstv-codec-test PRIVATE sstv-codec Threads::Threads)
+    target_compile_options(sstv-codec-test PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME sstv-codec COMMAND sstv-codec-test)
 endif()

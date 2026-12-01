@@ -2,6 +2,7 @@
 
 #include "icom-lan.hpp"
 #include "rtty/rtty.hpp"
+#include "sstv/sstv.hpp"
 
 #include <libft8/libft8.hpp>
 #include <QMetaType>
@@ -18,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <variant>
 #include <vector>
 
 Q_DECLARE_METATYPE(ft8::RadioReport)
@@ -34,10 +36,12 @@ public:
     void pttInput(quint64 session, quint32 id, const QString& action, bool latched);
     void txAudioInput(quint64 session, quint32 id, QByteArray pcm);
     void cancelPtt();
-    bool openRttyTx(quint64 session, quint32 id, qint64 dialHz, icom::Sideband sideband,
-                   std::unique_ptr<kmcontrol::rtty::Encoder> encoder);
+    using StreamEncoder = std::variant<std::unique_ptr<kmcontrol::rtty::Encoder>,
+                                       std::unique_ptr<kmcontrol::sstv::Encoder>>;
+    bool openStreamTx(quint64 session, quint32 id, qint64 dialHz, icom::Sideband sideband,
+                      StreamEncoder encoder);
     std::optional<std::string> writeRttyTx(quint64 session, quint32 id, std::string_view text, bool finish);
-    void controlRttyTx(quint64 session, quint32 id, bool stop);
+    void controlStreamTx(quint64 session, quint32 id, bool stop);
     void scheduleDigitalTx(quint64 session, quint64 token, qint64 dialHz, ft8::Playback playback);
     void setFtTxLevel(int level) { m_ftTxLevel.store(level); }
     void cancelDigitalTx(quint64 id) { m_cancelDigitalId.store(id); }
@@ -59,7 +63,8 @@ signals:
     void rxMeterChanged(quint64 session, int level);
     void txMetersChanged(quint64 session, int power, int swr);
     void txChanged(quint64 session, const QString& phase, bool ready, const QString& text);
-    void rttyTxChanged(quint64 session, quint32 id, bool sending, const QString& error);
+    void streamTxChanged(quint64 session, quint32 id, bool sstv, bool sending, const QString& error);
+    void sstvTxProgress(quint64 session, quint32 id, unsigned row);
     void digitalTxReported(quint64 session, quint64 token, const ft8::RadioReport& report);
 
 private:
@@ -120,7 +125,7 @@ private:
         std::deque<QByteArray> frames;
     };
 
-    struct RttyRequest
+    struct StreamRequest
     {
         quint64 session;
         quint32 id;
@@ -128,12 +133,13 @@ private:
         icom::Sideband sideband;
         Clock::time_point lease;
         Clock::time_point startDeadline;
+        bool sstv;
         bool cancelled = false;
     };
 
-    bool processRttyTx(Clock::time_point now, bool settingWritePending);
-    void finishRttyTx(const QString& error = {});
-    void dropRttyTx(const QString& error);
+    bool processStreamTx(Clock::time_point now, bool settingWritePending);
+    void finishStreamTx(const QString& error = {});
+    void dropStreamTx(const QString& error);
 
     PttRequest currentPtt();
     void cancelPtt(quint32 id);
@@ -177,10 +183,11 @@ private:
     std::optional<int> m_pendingPo;
     std::mutex m_txMutex;
     TxInput m_input;
-    std::optional<RttyRequest> m_rttyRequest;
-    std::unique_ptr<kmcontrol::rtty::Encoder> m_rttyEncoder;
-    bool m_rttyKeyed = false;
-    Clock::time_point m_rttyDrainUntil{};
+    std::optional<StreamRequest> m_streamRequest;
+    StreamEncoder m_streamEncoder;
+    bool m_streamKeyed = false;
+    Clock::time_point m_streamDrainUntil{};
+    std::optional<unsigned> m_lastSstvTxRow;
     std::optional<DigitalTx> m_digitalTx;
     std::atomic<int> m_ftTxLevel{25};
     std::atomic<quint64> m_cancelDigitalId{0};

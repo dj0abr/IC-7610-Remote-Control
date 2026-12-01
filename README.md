@@ -116,6 +116,33 @@ Select **RTTY** under **Receive view** to decode 45.45 baud ITA2 with a 170 Hz s
 
 Use **Start** to type and send live from the TX text field or **Send preset** to send a saved message. The transmitter sends ITA2 LTRS diddles while waiting for input. **Stop** interrupts transmission. Enter **§** to finish after the queued text. **Presets** stores five messages and both callsigns in the browser. The TX level and Reverse setting apply to the transmission when it starts.
 
+## SSTV operation
+
+Select **SSTV** under **Receive view** to open the send and receive images and the audio waterfall. All six modes are available for both reception and transmission. The **RX mode** and **TX mode** controls can be set independently.
+
+| Mode | Image size | Approximate airtime including the mode header |
+| --- | --- | ---: |
+| Martin 1 | 320 × 256 | 1 min 55 s |
+| Martin 2 | 320 × 256 | 59 s |
+| Scottie 1 | 320 × 256 | 1 min 51 s |
+| Scottie 2 | 320 × 256 | 1 min 12 s |
+| Robot 36 | 320 × 240 | 37 s |
+| Robot 72 | 320 × 240 | 1 min 13 s |
+
+### Receiving an image
+
+1. Tune **MAIN** to the signal and select the sideband used by the sending station. Leave **RX mode** on **Auto** to detect the mode from the header.
+2. Use the waterfall controls, mouse wheel, or arrow keys to fine-tune in 10 Hz steps. The waterfall marks the 1200 Hz sync tone and the 1500–2300 Hz image tones.
+3. Watch the image fill in line by line. If you tune in after the header, you can select the mode manually and receive the remainder as a partial image. Decoding also works with browser audio turned off.
+
+### Sending an image
+
+1. Choose **TX mode** before preparing the image. Drop a file onto the TX preview or click the preview to select one. The preview fits the image to the selected mode. Use **Edit image** to place callsigns, a locator, or one of five reusable text fields.
+2. For TX, the IC-7610 must confirm the MAIN frequency and selected sideband. Turn off DATA and Split, and set `DATA OFF MOD` to `LAN`. Adjust **TX level** for the SSTV audio and **RF power** for the radio's output.
+3. Click **Start**. After the upload and SSTV header, a white line follows the image rows as the radio sends them. Click **Stop** to interrupt the transmission.
+
+[Controller and protocol details (German)](controller/README.md#sstv)
+
 ## FT4 and FT8 operation
 
 In FT4 and FT8, the zoom waterfall gives way to a view with decoded messages and a separate audio waterfall. The radio automatically tunes to the standard frequency for the band.

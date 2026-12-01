@@ -204,6 +204,7 @@
           <label><input type="radio" name="receiver-view" value="zoom" checked> Zoom</label>
           <label><input type="radio" name="receiver-view" value="ft" disabled> FT4/FT8</label>
           <label><input type="radio" name="receiver-view" value="rtty" disabled> RTTY</label>
+          <label><input type="radio" name="receiver-view" value="sstv" disabled> SSTV</label>
           <button id="ft-clear" type="button" hidden data-i18n>Liste leeren</button>
         </fieldset>
         <section id="zoom" class="chart panel" aria-labelledby="zoom-title">
@@ -261,6 +262,80 @@
             <div class="rtty-controls">
               <button type="button" class="small-button" data-rtty-step="-1" disabled>−10 Hz</button>
               <button type="button" class="small-button" data-rtty-step="1" disabled>+10 Hz</button>
+            </div>
+          </div>
+        </section>
+        <section id="sstv-panel" class="panel sstv-panel" aria-label="SSTV" hidden>
+          <header class="sstv-toolbar">
+            <span id="sstv-frequency" class="ft-frequency">MAIN</span>
+            <label><span data-i18n>RX-Betriebsart</span>
+              <select id="sstv-mode" disabled>
+                <option value="auto">Auto</option>
+                <option value="M1">Martin M1</option>
+                <option value="M2">Martin M2</option>
+                <option value="S1">Scottie 1</option>
+                <option value="S2">Scottie 2</option>
+                <option value="R36">Robot 36</option>
+                <option value="R72">Robot 72</option>
+              </select>
+            </label>
+          </header>
+          <div class="sstv-media">
+            <div class="sstv-frame">
+              <label id="sstv-tx-drop" class="sstv-picture sstv-tx-preview">
+                <input id="sstv-tx-file" type="file" accept="image/*"
+                  aria-label="TX-Bild auswählen" data-i18n="aria-label">
+                <span id="sstv-tx-hint" data-i18n>TX-Bild ablegen oder auswählen</span>
+                <canvas id="sstv-tx-image" width="320" height="256" aria-label="Vorschau des TX-Bilds"
+                  data-i18n="aria-label" hidden></canvas>
+                <span id="sstv-tx-scanline" aria-hidden="true" hidden></span>
+              </label>
+              <div class="sstv-controls">
+                <select id="sstv-tx-text-slot" aria-label="Freitext für das TX-Bild" data-i18n="aria-label" disabled>
+                  <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+                  <option value="4">4</option><option value="5">5</option>
+                </select>
+                <button id="sstv-tx-edit" class="small-button" type="button" aria-haspopup="dialog" disabled data-i18n>Bild bearbeiten</button>
+                <label class="sstv-tx-mode"><span data-i18n>TX-Betriebsart</span>
+                  <select id="sstv-tx-mode">
+                    <option value="M1">Martin 1</option>
+                    <option value="M2">Martin 2</option>
+                    <option value="S1">Scottie 1</option>
+                    <option value="S2">Scottie 2</option>
+                    <option value="R36">Robot 36</option>
+                    <option value="R72">Robot 72</option>
+                  </select>
+                </label>
+                <button id="sstv-tx-toggle" class="small-button" type="button" disabled>Start</button>
+                <label class="sstv-tx-level"><span data-i18n>TX-Pegel</span>
+                  <input id="sstv-tx-level" type="range" min="1" max="100" step="1" value="25">
+                  <output id="sstv-tx-level-value" for="sstv-tx-level">25 %</output>
+                </label>
+              </div>
+              <progress id="sstv-progress" max="256" value="0" aria-label="Bildübertragung" data-i18n="aria-label" hidden></progress>
+              <div id="sstv-tx-status" class="sstv-message" role="status"></div>
+              <div id="sstv-tx-error" class="sstv-message" role="alert"></div>
+            </div>
+            <div class="sstv-frame">
+              <canvas id="sstv-image" class="sstv-picture" width="320" height="256" aria-label="Empfangenes SSTV-Bild" data-i18n="aria-label"></canvas>
+              <div class="sstv-reception">
+                <span id="sstv-rx-mode"></span>
+                <strong id="sstv-status" role="status"></strong>
+                <output id="sstv-line-count" aria-label="Zeilen" data-i18n="aria-label" aria-live="off"></output>
+                <span id="sstv-afc"></span>
+              </div>
+              <div class="sstv-waterfall">
+                <canvas id="sstv-waterfall" width="342" height="48" tabindex="0"
+                  aria-label="SSTV-Wasserfall. Mit Mausrad oder Pfeiltasten in 10-Hz-Schritten abstimmen." data-i18n="aria-label"></canvas>
+                <div class="sstv-picture-band" aria-hidden="true"></div>
+                <div class="sstv-sync-reference" aria-hidden="true"></div>
+                <div id="sstv-sync-marker" aria-hidden="true" hidden></div>
+              </div>
+              <div class="sstv-controls sstv-tuning">
+                <button type="button" class="small-button" data-sstv-step="-1" disabled>−10 Hz</button>
+                <span>Sync 1200 Hz · 1500–2300 Hz</span>
+                <button type="button" class="small-button" data-sstv-step="1" disabled>+10 Hz</button>
+              </div>
             </div>
           </div>
         </section>
@@ -425,6 +500,60 @@
       </div>
       <button class="small-button" data-i18n>Fertig</button>
     </form>
+  </dialog>
+  <dialog id="sstv-tx-editor" class="panel sstv-editor" aria-labelledby="sstv-editor-title">
+    <div class="sstv-editor-heading">
+      <h2 id="sstv-editor-title" data-i18n>TX-Bild bearbeiten</h2>
+      <button class="dialog-close" type="button" data-sstv-close aria-label="Schließen" data-i18n="aria-label">×</button>
+    </div>
+    <div class="sstv-editor-layout">
+      <div>
+        <div class="sstv-editor-stage">
+          <canvas id="sstv-editor-preview" width="320" height="256" aria-label="Vorschau des TX-Bilds" data-i18n="aria-label"></canvas>
+          <button class="sstv-editor-handle" type="button" aria-label="Eigenes Rufzeichen verschieben" data-i18n="aria-label" hidden></button>
+          <button class="sstv-editor-handle" type="button" aria-label="Rufzeichen der Gegenstation verschieben" data-i18n="aria-label" hidden></button>
+          <button class="sstv-editor-handle" type="button" aria-label="QTH-Locator verschieben" data-i18n="aria-label" hidden></button>
+          <button class="sstv-editor-handle" type="button" aria-label="Freitext verschieben" data-i18n="aria-label" hidden></button>
+        </div>
+        <p class="sstv-editor-help" data-i18n>Ziehe die Texte im Bild oder verschiebe sie mit den Pfeiltasten.</p>
+      </div>
+      <div class="sstv-editor-fields">
+        <div class="sstv-editor-station">
+          <label><span data-i18n>Mein Rufzeichen</span><input type="text" maxlength="24" spellcheck="false" data-sstv-text></label>
+          <label><span data-i18n>Rufzeichen der Gegenstation</span><input type="text" maxlength="24" spellcheck="false" data-sstv-text></label>
+          <label><span>QTH-Locator</span><input type="text" maxlength="16" spellcheck="false" data-sstv-text></label>
+        </div>
+        <fieldset class="sstv-editor-texts">
+          <legend data-i18n>Freitext</legend>
+          <label><span>1</span><input type="text" maxlength="100" aria-label="Freitext 1" data-i18n="aria-label" data-sstv-text></label>
+          <label><span>2</span><input type="text" maxlength="100" aria-label="Freitext 2" data-i18n="aria-label" data-sstv-text></label>
+          <label><span>3</span><input type="text" maxlength="100" aria-label="Freitext 3" data-i18n="aria-label" data-sstv-text></label>
+          <label><span>4</span><input type="text" maxlength="100" aria-label="Freitext 4" data-i18n="aria-label" data-sstv-text></label>
+          <label><span>5</span><input type="text" maxlength="100" aria-label="Freitext 5" data-i18n="aria-label" data-sstv-text></label>
+        </fieldset>
+        <fieldset class="sstv-editor-format">
+          <legend data-i18n>Formatierung</legend>
+          <label><span data-i18n>Text im Bild</span>
+            <select id="sstv-editor-layer">
+              <option value="0" data-i18n>Mein Rufzeichen</option>
+              <option value="1" data-i18n>Gegenstation</option>
+              <option value="2">QTH-Locator</option>
+              <option value="3" data-i18n>Freitext</option>
+            </select>
+          </label>
+          <label><span data-i18n>Schrift</span>
+            <select id="sstv-editor-font">
+              <option value="sans-serif" data-i18n>Serifenlos</option>
+              <option value="serif" data-i18n>Serifen</option>
+              <option value="monospace">Monospace</option>
+            </select>
+          </label>
+          <label><span data-i18n>Größe (px)</span><input id="sstv-editor-size" type="number" min="10" max="48" step="1"></label>
+          <label class="sstv-editor-bold"><input id="sstv-editor-bold" type="checkbox"><span data-i18n>Fett</span></label>
+        </fieldset>
+      </div>
+    </div>
+    <div class="sstv-editor-footer"><button class="small-button" type="button" data-sstv-close data-i18n>Fertig</button></div>
   </dialog>
 </body>
 </html>

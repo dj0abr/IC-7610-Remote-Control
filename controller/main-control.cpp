@@ -15,8 +15,8 @@ using namespace std::chrono_literals;
 namespace
 {
 constexpr auto latchTimeout = 5min;
-constexpr auto rttyLease = 1s;
-constexpr auto rttyStartTimeout = 4s;
+constexpr auto streamLease = 1s;
+constexpr auto streamStartTimeout = 4s;
 static_assert(kmcontrol::rtty::tx_sample_rate == icom::txAudioRate);
 using RadioStatus = ft8::RadioReport::Status;
 
@@ -133,7 +133,7 @@ void MainControl::stop()
         }
     }
     m_radio.reset();
-    dropRttyTx(QStringLiteral("Funkgerät getrennt."));
+    dropStreamTx(QStringLiteral("Funkgerät getrennt."));
     m_requested.reset();
     if (m_digitalTx)
     {
@@ -193,103 +193,112 @@ void MainControl::cancelPtt()
     m_input = {};
 }
 
-bool MainControl::openRttyTx(quint64 session, quint32 id, qint64 dialHz, icom::Sideband sideband,
-                            std::unique_ptr<kmcontrol::rtty::Encoder> encoder)
+bool MainControl::openStreamTx(quint64 session, quint32 id, qint64 dialHz, icom::Sideband sideband,
+                              StreamEncoder encoder)
 {
     const std::lock_guard lock(m_txMutex);
-    if (m_rttyRequest)
+    if (m_streamRequest)
     {
         return false;
     }
     const auto now = Clock::now();
-    m_rttyRequest = RttyRequest{session, id, dialHz, sideband, now + rttyLease, now + rttyStartTimeout};
-    m_rttyEncoder = std::move(encoder);
+    const bool sstv = std::holds_alternative<std::unique_ptr<kmcontrol::sstv::Encoder>>(encoder);
+    m_streamRequest = StreamRequest{session, id, dialHz, sideband, now + streamLease, now + streamStartTimeout, sstv};
+    m_streamEncoder = std::move(encoder);
     return true;
 }
 
 std::optional<std::string> MainControl::writeRttyTx(quint64 session, quint32 id, std::string_view text, bool finish)
 {
     const std::lock_guard lock(m_txMutex);
-    if (!m_rttyRequest || m_rttyRequest->session != session || m_rttyRequest->id != id ||
-        m_rttyRequest->cancelled || Clock::now() >= m_rttyRequest->lease)
+    if (!m_streamRequest || m_streamRequest->session != session || m_streamRequest->id != id ||
+        m_streamRequest->sstv || m_streamRequest->cancelled || Clock::now() >= m_streamRequest->lease)
     {
         return std::nullopt;
     }
-    auto accepted = m_rttyEncoder->enqueue(text);
+    auto& encoder = std::get<std::unique_ptr<kmcontrol::rtty::Encoder>>(m_streamEncoder);
+    auto accepted = encoder->enqueue(text);
     if (accepted && finish)
     {
-        m_rttyEncoder->finish();
+        encoder->finish();
     }
     return accepted;
 }
 
-void MainControl::controlRttyTx(quint64 session, quint32 id, bool stop)
+void MainControl::controlStreamTx(quint64 session, quint32 id, bool stop)
 {
     const std::lock_guard lock(m_txMutex);
-    if (m_rttyRequest && m_rttyRequest->session == session && m_rttyRequest->id == id)
+    if (m_streamRequest && m_streamRequest->session == session && m_streamRequest->id == id)
     {
         const auto now = Clock::now();
         if (stop)
         {
-            m_rttyRequest->cancelled = true;
+            m_streamRequest->cancelled = true;
         }
-        else if (!m_rttyRequest->cancelled && now < m_rttyRequest->lease)
+        else if (!m_streamRequest->cancelled && now < m_streamRequest->lease)
         {
-            m_rttyRequest->lease = now + rttyLease;
+            m_streamRequest->lease = now + streamLease;
         }
     }
 }
 
-void MainControl::dropRttyTx(const QString& error)
+void MainControl::dropStreamTx(const QString& error)
 {
-    std::optional<RttyRequest> request;
+    std::optional<StreamRequest> request;
     {
         const std::lock_guard lock(m_txMutex);
-        request = std::exchange(m_rttyRequest, std::nullopt);
-        m_rttyEncoder.reset();
+        request = std::exchange(m_streamRequest, std::nullopt);
+        m_streamEncoder = {};
     }
-    m_rttyKeyed = false;
-    m_rttyDrainUntil = {};
+    m_streamKeyed = false;
+    m_streamDrainUntil = {};
+    m_lastSstvTxRow.reset();
     if (request)
     {
-        emit rttyTxChanged(request->session, request->id, false, error);
+        emit streamTxChanged(request->session, request->id, request->sstv, false, error);
     }
 }
 
-void MainControl::finishRttyTx(const QString& error)
+void MainControl::finishStreamTx(const QString& error)
 {
-    if (m_rttyKeyed)
+    if (m_streamKeyed)
     {
         finishTx();
     }
-    dropRttyTx(error);
+    dropStreamTx(error);
 }
 
-bool MainControl::processRttyTx(Clock::time_point now, bool settingWritePending)
+bool MainControl::processStreamTx(Clock::time_point now, bool settingWritePending)
 {
-    std::optional<RttyRequest> request;
+    std::optional<StreamRequest> request;
     {
         const std::lock_guard lock(m_txMutex);
-        request = m_rttyRequest;
+        request = m_streamRequest;
     }
     if (!request || request->session != m_session)
     {
         return false;
     }
+    const auto streamError = [mode = request->sstv ? QStringLiteral("SSTV") : QStringLiteral("RTTY")](QString text) {
+        return text.arg(mode);
+    };
     const auto active = [this] {
         const std::lock_guard lock(m_txMutex);
-        return !m_rttyRequest->cancelled && Clock::now() < m_rttyRequest->lease;
+        return !m_streamRequest->cancelled && Clock::now() < m_streamRequest->lease;
     };
     if (request->cancelled || now >= request->lease)
     {
-        finishRttyTx(request->cancelled ? QString() : QStringLiteral("RTTY-Verbindung unterbrochen."));
+        const auto error = request->cancelled
+            ? (request->sstv ? QStringLiteral("SSTV-Sendung gestoppt.") : QString())
+            : streamError(QStringLiteral("%1-Verbindung unterbrochen."));
+        finishStreamTx(error);
         return true;
     }
-    if (!m_rttyKeyed)
+    if (!m_streamKeyed)
     {
         if (now >= request->startDeadline)
         {
-            finishRttyTx(QStringLiteral("RTTY-TX nicht bereit."));
+            finishStreamTx(streamError(QStringLiteral("%1-TX nicht bereit.")));
             return true;
         }
         if (settingWritePending || m_requested)
@@ -311,11 +320,11 @@ bool MainControl::processRttyTx(Clock::time_point now, bool settingWritePending)
         }
         else if (!m_radio->voiceTxMode(request->sideband))
         {
-            error = QStringLiteral("RTTY-TX erfordert das gewählte Seitenband ohne DATA und Split.");
+            error = streamError(QStringLiteral("%1-TX erfordert das gewählte Seitenband ohne DATA und Split."));
         }
         if (!error.isEmpty())
         {
-            finishRttyTx(error);
+            finishStreamTx(error);
             return true;
         }
 
@@ -324,12 +333,12 @@ bool MainControl::processRttyTx(Clock::time_point now, bool settingWritePending)
         {
             return true;
         }
-        m_rttyKeyed = true;
+        m_streamKeyed = true;
         reportTx(QStringLiteral("starting"), true);
         m_radio->setPtt(true);
         if (!m_radio->transmitting())
         {
-            finishRttyTx(QStringLiteral("Der IC-7610 hat TX nicht bestätigt."));
+            finishStreamTx(QStringLiteral("Der IC-7610 hat TX nicht bestätigt."));
             return true;
         }
         now = Clock::now();
@@ -337,19 +346,19 @@ bool MainControl::processRttyTx(Clock::time_point now, bool settingWritePending)
         m_nextAudio = now;
         m_nextTxStatus = now + 1s;
         reportTx(QStringLiteral("tx"), true);
-        emit rttyTxChanged(request->session, request->id, true, {});
+        emit streamTxChanged(request->session, request->id, request->sstv, true, {});
     }
 
     if (now >= m_txDeadline)
     {
-        finishRttyTx(QStringLiteral("RTTY-TX nach fünf Minuten beendet."));
+        finishStreamTx(streamError(QStringLiteral("%1-TX nach fünf Minuten beendet.")));
         return true;
     }
-    if (m_rttyDrainUntil != Clock::time_point{})
+    if (m_streamDrainUntil != Clock::time_point{})
     {
-        if (now >= m_rttyDrainUntil)
+        if (now >= m_streamDrainUntil)
         {
-            finishRttyTx();
+            finishStreamTx();
         }
         return true;
     }
@@ -357,15 +366,27 @@ bool MainControl::processRttyTx(Clock::time_point now, bool settingWritePending)
     {
         if (now - m_nextAudio > 75ms)
         {
-            finishRttyTx(QStringLiteral("RTTY-Audiostrom unterbrochen."));
+            finishStreamTx(streamError(QStringLiteral("%1-Audiostrom unterbrochen.")));
             return true;
         }
 
         std::array<qint16, icom::txAudioBytes / sizeof(qint16)> samples{};
         std::size_t count;
+        std::optional<unsigned> row;
         {
             const std::lock_guard lock(m_txMutex);
-            count = m_rttyEncoder->read(samples);
+            if (request->sstv)
+            {
+                auto& encoder = std::get<std::unique_ptr<kmcontrol::sstv::Encoder>>(m_streamEncoder);
+                count = encoder->read(samples.data(), samples.size());
+                constexpr auto radioBufferSamples = icom::txAudioRate * icom::txAudioBuffer.count() / 1000;
+                // The samples in this packet and the radio's buffer still have to play.
+                row = encoder->imageRow(count + radioBufferSamples);
+            }
+            else
+            {
+                count = std::get<std::unique_ptr<kmcontrol::rtty::Encoder>>(m_streamEncoder)->read(samples);
+            }
         }
         if (!active())
         {
@@ -380,10 +401,15 @@ bool MainControl::processRttyTx(Clock::time_point now, bool settingWritePending)
             }
             m_radio->sendTxAudio(packet);
             m_nextAudio += 20ms;
+            if (row && row != m_lastSstvTxRow)
+            {
+                m_lastSstvTxRow = row;
+                emit sstvTxProgress(request->session, request->id, *row);
+            }
         }
         if (count < samples.size())
         {
-            m_rttyDrainUntil = m_nextAudio + icom::txAudioBuffer;
+            m_streamDrainUntil = m_nextAudio + icom::txAudioBuffer;
             return true;
         }
     }
@@ -391,7 +417,7 @@ bool MainControl::processRttyTx(Clock::time_point now, bool settingWritePending)
     {
         if (!m_radio->transmitting())
         {
-            finishRttyTx(QStringLiteral("Der IC-7610 hat TX beendet."));
+            finishStreamTx(QStringLiteral("Der IC-7610 hat TX beendet."));
             return true;
         }
         m_nextTxStatus = now + 1s;
@@ -1098,7 +1124,7 @@ void MainControl::updateRadio()
             std::ranges::any_of(m_radioSettings, [](const auto& setting) { return setting.requested.has_value(); });
         const bool restoringVoiceSettings = !m_ftRadioSettingsActive && (m_compressorBeforeDigital || m_usbFilterBeforeFt);
         if (processDigitalTx(Clock::now(), settingWritePending) ||
-            processRttyTx(Clock::now(), settingWritePending) ||
+            processStreamTx(Clock::now(), settingWritePending) ||
             processTx(Clock::now(), settingWritePending || restoringVoiceSettings))
         {
             return;
@@ -1191,7 +1217,7 @@ void MainControl::updateRadio()
     }
     catch (const std::exception& error)
     {
-        const bool uncertainTx = m_ownedTx || m_rttyKeyed || (m_digitalTx && m_digitalTx->keyed) ||
+        const bool uncertainTx = m_ownedTx || m_streamKeyed || (m_digitalTx && m_digitalTx->keyed) ||
             m_externalTx || m_txPhase == QStringLiteral("unknown");
         if (m_digitalTx)
         {
@@ -1211,7 +1237,7 @@ void MainControl::updateRadio()
         {
             m_radio->releasePtt();
         }
-        dropRttyTx(QString::fromUtf8(error.what()));
+        dropStreamTx(QString::fromUtf8(error.what()));
         m_ownedTx = 0;
         m_radio.reset();
         for (int index = 0; index < RadioSettingCount; ++index)

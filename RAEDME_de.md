@@ -123,6 +123,33 @@ Wähle unter **Empfangsansicht** den Eintrag **RTTY**, um ITA2 mit 45,45 Baud un
 
 Mit **Start** kannst du live im Sendefeld tippen und senden. In Tipp-Pausen sendet der IC-7610 ITA2-LTRS-Diddles. **Vorlage senden** startet eine gespeicherte Nachricht oder reiht sie in die laufende Sendung ein. **Stop** bricht ab. Mit **§** endet die Sendung nach dem gepufferten Text. Unter **Vorlagen** speichert der Browser fünf Texte und beide Rufzeichen. TX-Pegel und Reverse werden beim Sendestart übernommen.
 
+## SSTV-Betrieb
+
+Wähle unter **Empfangsansicht** den Eintrag **SSTV**. Die Ansicht zeigt das Sende- und das Empfangsbild sowie einen Audio-Wasserfall. Alle sechs Modi stehen für Empfang und Sendung zur Verfügung. **RX-Betriebsart** und **TX-Betriebsart** lassen sich unabhängig voneinander wählen.
+
+| Betriebsart | Bildgröße | Ungefähre Sendedauer einschließlich Moduskennung |
+| --- | --- | ---: |
+| Martin 1 | 320 × 256 | 1 min 55 s |
+| Martin 2 | 320 × 256 | 59 s |
+| Scottie 1 | 320 × 256 | 1 min 51 s |
+| Scottie 2 | 320 × 256 | 1 min 12 s |
+| Robot 36 | 320 × 240 | 37 s |
+| Robot 72 | 320 × 240 | 1 min 13 s |
+
+### Ein Bild empfangen
+
+1. Stimme **MAIN** auf das Signal ab und wähle das Seitenband der Gegenstation. Mit **RX-Betriebsart → Auto** erkennt der Decoder den Modus anhand der Tonkennung.
+2. Stimme mit den Tasten am Wasserfall, dem Mausrad oder den Pfeiltasten in 10-Hz-Schritten fein ab. Der Wasserfall markiert den Sync-Ton bei 1200 Hz und den Bereich der Bildtöne von 1500 bis 2300 Hz.
+3. Das Bild erscheint zeilenweise. Ist die Moduskennung schon vorbei, kannst du die Betriebsart manuell wählen und den Rest als Teilbild empfangen. Die Dekodierung funktioniert auch bei ausgeschaltetem Browser-Ton.
+
+### Ein Bild senden
+
+1. Wähle die **TX-Betriebsart** und ziehe eine Bilddatei auf die TX-Vorschau oder klicke darauf, um eine Datei auszuwählen. Die Vorschau passt das Bild an das gewählte Format an. Unter **Bild bearbeiten** kannst du Rufzeichen, Locator und eines von fünf wiederverwendbaren Freitextfeldern platzieren.
+2. Für TX muss der IC-7610 die MAIN-Frequenz und das gewählte Seitenband bestätigen. Schalte DATA und Split aus und stelle `DATA OFF MOD` auf `LAN`. Mit **TX-Pegel** regelst du das SSTV-Audio, mit **Sendeleistung** die HF-Leistung.
+3. Klicke auf **Start**. Nach dem Hochladen und der SSTV-Moduskennung folgt eine weiße Linie im TX-Bild den gesendeten Zeilen. **Stopp** bricht die Sendung ab.
+
+[Details zum Controller und zum Protokoll](controller/README.md#sstv)
+
 ## FT4- und FT8-Betrieb
 
 Für FT4 und FT8 erscheint statt des Zoom-Wasserfalls eine Ansicht mit dekodierten Meldungen und eigenem Audio-Wasserfall. Das Funkgerät stellt die Standardfrequenz des Bands automatisch ein.

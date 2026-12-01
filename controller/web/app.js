@@ -3,6 +3,7 @@ import {PlotPair} from '/plots.js';
 import {Microphone} from '/tx-audio.js';
 import {createFtPanel} from '/ft-panel.js';
 import {createRttyPanel} from '/rtty-panel.js';
+import {createSstvPanel, sstvModes} from '/sstv-panel.js';
 import {language, locale, setLanguage, setMessage, translate} from '/i18n.js';
 
 const element = id => document.getElementById(id);
@@ -132,6 +133,7 @@ const receiverView = element('receiver-view');
 const choices = Object.fromEntries([...receiverView.querySelectorAll('input[name="receiver-view"]')]
   .map(input => [input.value, input]));
 let rttyState = null;
+let sstvState = null;
 let ftView = {};
 const rtty = createRttyPanel({
   send, preferences, savePreferences, onTxChanged: renderTx,
@@ -147,6 +149,20 @@ const rtty = createRttyPanel({
     }
   },
 });
+const sstv = createSstvPanel({
+  send, onTxChanged: renderTx,
+  step(steps) {
+    if (sstvState?.receiving && spectrumLive && !receivePaused() && !pttId && !streamTxBusy()) {
+      send({op: 'sstv_step', steps});
+    }
+  },
+  selectMode(mode) {
+    if (send({op: 'sstv_mode', mode}) && mode !== 'off') {
+      preferences.sstvMode = mode;
+      savePreferences();
+    }
+  },
+});
 const ft = createFtPanel({
   send, preferences, savePreferences,
   onViewState(state) {
@@ -155,28 +171,44 @@ const ft = createFtPanel({
   },
 });
 
+function streamTxBusy() { return rtty.busy() || sstv.busy(); }
+
 function renderReceiveView() {
   const connected = socket?.readyState === WebSocket.OPEN;
   const rttyActive = connected && !!rttyState?.enabled;
   const voiceBusy = receivePaused() || !!pttId;
-  const rttyBusy = rtty.busy();
+  const sstvActive = connected && !!sstvState && sstvState.mode !== 'off';
+  const digitalBusy = streamTxBusy();
+  const switching = digitalBusy || !!ftView.changing;
   const direction = modeSelect.value === 'LSB' ? -1 : 1;
   const toneEdge = mainHz + direction * rttyState?.mark_hz;
   const canSend = rttyActive && mainConfirmed && spectrumLive && tx.ready && !voiceBusy && !ftView.active &&
     !!modeSelect.value && activeBand?.id !== 'cb' &&
     Math.min(mainHz, toneEdge) >= activeBand?.low_hz && Math.max(mainHz, toneEdge) <= activeBand?.high_hz;
-  choices.zoom.checked = !ftView.active && !rttyActive;
+  choices.zoom.checked = !ftView.active && !rttyActive && !sstvActive;
   choices.ft.checked = ftView.active;
   choices.rtty.checked = rttyActive;
-  choices.zoom.disabled = rttyBusy || !!ftView.changing;
-  choices.ft.disabled = rttyBusy || !ftView.available || !connected || ftView.changing || (!ftView.active && voiceBusy);
-  choices.rtty.disabled = rttyBusy || !connected || !rttyState || !!ftView.changing;
-  element('zoom').hidden = ftView.active || rttyActive;
+  choices.sstv.checked = sstvActive;
+  choices.zoom.disabled = switching;
+  choices.ft.disabled = switching || !ftView.available || !connected || (!ftView.active && voiceBusy);
+  choices.rtty.disabled = switching || !connected || !rttyState;
+  choices.sstv.disabled = switching || !connected || !sstvState || (!sstvActive && voiceBusy);
+  element('zoom').hidden = ftView.active || rttyActive || sstvActive;
   rtty.update({
     enabled: rttyActive, band: activeBand?.id, dial: mainHz, sideband: modeSelect.value,
-    tuning: rttyActive && mainHz > 0 && spectrumLive && !voiceBusy && !rttyBusy,
+    tuning: rttyActive && mainHz > 0 && spectrumLive && !voiceBusy && !digitalBusy,
     txSupported: rttyState?.tx_supported === true, canSend,
     reverse: rttyState?.reverse ?? false, markHz: rttyState?.mark_hz, spaceHz: rttyState?.space_hz,
+  });
+  const sstvEdge = mainHz + direction * 2300;
+  const sstvReceiving = sstvActive && sstvState.receiving && spectrumLive;
+  sstv.update({
+    enabled: sstvActive, mode: sstvState?.mode, receiving: sstvReceiving,
+    band: activeBand?.id, dial: mainHz, sideband: modeSelect.value,
+    controlsLocked: voiceBusy, tuning: sstvReceiving && !voiceBusy && !digitalBusy,
+    canSend: sstvReceiving && mainConfirmed && tx.ready && !voiceBusy && !ftView.active &&
+      !!modeSelect.value && activeBand?.id !== 'cb' &&
+      Math.min(mainHz, sstvEdge) >= activeBand?.low_hz && Math.max(mainHz, sstvEdge) <= activeBand?.high_hz,
   });
 }
 
@@ -185,11 +217,15 @@ receiverView.addEventListener('change', ({target}) => {
   if (target.value === 'rtty' || (target.value === 'zoom' && rttyState?.enabled)) {
     send({op: 'rtty_rx', enabled: target.value === 'rtty', reverse: preferences.rttyReverse === true});
     renderReceiveView();
+  } else if (target.value === 'sstv' || (target.value === 'zoom' && sstvState && sstvState.mode !== 'off')) {
+    const preferredMode = Object.hasOwn(sstvModes, preferences.sstvMode) ? preferences.sstvMode : 'auto';
+    send({op: 'sstv_mode', mode: target.value === 'sstv' ? preferredMode : 'off'});
+    renderReceiveView();
   } else {
     ft.select(target.value === 'ft');
   }
 });
-for (const section of [receiverView, element('rtty-panel')]) {
+for (const section of [receiverView, element('rtty-panel'), element('sstv-panel'), element('sstv-tx-editor')]) {
   section.addEventListener('keydown', event => {
     if (event.code === 'Space' || event.key === ' ') event.stopPropagation();
   });
@@ -222,13 +258,13 @@ function send(command) {
 }
 
 function tuneMain(hz) {
-  if (spectrumLive && !receivePaused() && !pttId && !rtty.busy()) {
+  if (spectrumLive && !receivePaused() && !pttId && !streamTxBusy()) {
     send({op: 'set_main', hz});
   }
 }
 
 function stepMain(steps) {
-  if (spectrumLive && !receivePaused() && !pttId && !rtty.busy()) {
+  if (spectrumLive && !receivePaused() && !pttId && !streamTxBusy()) {
     send({op: 'step_main', steps});
   }
 }
@@ -248,7 +284,7 @@ function setMicrophoneError(text) {
 }
 
 function canStartPtt() {
-  return audioEnabled && microphone.ready && tx.ready && tx.phase === 'rx' && !ft.busy() && !rtty.busy();
+  return audioEnabled && microphone.ready && tx.ready && tx.phase === 'rx' && !ft.busy() && !streamTxBusy();
 }
 
 function renderTx() {
@@ -263,8 +299,8 @@ function renderTx() {
   txIndicator.value = translate(({
     rx: 'RX', starting: 'TX startet …', tx: 'TX', ending: 'RX wird geprüft …', unknown: 'RX prüfen',
   })[tx.phase]);
-  bandSelect.disabled = !bands.length || !activeBand || receivePaused() || !!pttId || rtty.busy();
-  modeSelect.disabled = !modeSelect.value || rtty.busy();
+  bandSelect.disabled = !bands.length || !activeBand || receivePaused() || !!pttId || streamTxBusy();
+  modeSelect.disabled = !modeSelect.value || streamTxBusy();
   renderDeviceControls();
 }
 
@@ -452,6 +488,7 @@ function resetPlots() {
   overview.clear();
   zoom.clear();
   rtty.clearWaterfall();
+  sstv.clearWaterfall();
   spectrumLive = false;
   updateFt();
 }
@@ -467,6 +504,7 @@ function updateThresholds(lower, upper) {
   zoom.setStyle(lower, upper, color);
   ft.setStyle(lower, upper, color);
   rtty.setStyle(lower, upper, color);
+  sstv.setStyle(lower, upper, color);
   return {lower, upper};
 }
 
@@ -495,7 +533,7 @@ function setVolume(percent) {
 }
 
 function renderRfPower() {
-  rfPower.disabled = confirmedPower === null || tx.phase !== 'rx' || !!pttId || rtty.busy();
+  rfPower.disabled = confirmedPower === null || tx.phase !== 'rx' || !!pttId || streamTxBusy();
   if (rfPower.disabled) {
     editingPower = false;
   }
@@ -513,7 +551,7 @@ function updateRfPower(percent, text = '') {
 }
 
 function renderRadioOptions() {
-  const busy = tx.phase !== 'rx' || !!pttId || rtty.busy();
+  const busy = tx.phase !== 'rx' || !!pttId || streamTxBusy();
   for (const option of Object.values(radioOptions)) {
     option.select.disabled = busy || option.value === null || (option === radioOptions.compressor && ft.active());
     option.select.value = option.value ?? '';
@@ -1007,7 +1045,7 @@ function control(message) {
     case 'sideband':
       if (message.band === activeBand?.id && ['USB', 'LSB'].includes(message.mode)) {
         modeSelect.value = message.mode;
-        modeSelect.disabled = rtty.busy();
+        modeSelect.disabled = streamTxBusy();
         renderFilter();
         renderReceiveView();
       }
@@ -1040,6 +1078,20 @@ function control(message) {
     case 'rtty-tx-reply':
     case 'rtty-tx-state':
       rtty.receiveTx(message);
+      break;
+    case 'sstv-state':
+      sstvState = message;
+      renderReceiveView();
+      break;
+    case 'sstv-tx-upload':
+    case 'sstv-tx-state':
+    case 'sstv-tx-progress':
+      sstv.receiveTx(message);
+      break;
+    case 'sstv-begin':
+    case 'sstv-line':
+    case 'sstv-end':
+      sstv.receive(message);
       break;
     case 'rtty-reset':
     case 'rtty-text':
@@ -1111,6 +1163,7 @@ function binary(data) {
     }
     ft.addFrame(levels, halfSpan);
     rtty.addFrame(levels, halfSpan);
+    sstv.addFrame(levels, halfSpan);
   }
 }
 
@@ -1149,6 +1202,8 @@ function connect() {
     volume.disabled = true;
     activeBand = null;
     rttyState = null;
+    sstvState = null;
+    sstv.disconnect();
     rtty.disconnect();
     rtty.clearText();
     setupState = null;
@@ -1301,16 +1356,19 @@ window.addEventListener('keyup', event => {
 window.addEventListener('blur', stopPtt);
 window.addEventListener('pagehide', () => {
   rtty.stop();
+  sstv.stop();
   disableAudio();
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     rtty.stop();
+    sstv.stop();
     stopPtt();
   }
 });
 setInterval(() => {
   rtty.keepAlive();
+  sstv.keepAlive();
   if (pttId) {
     send({op: 'ptt', action: 'keepalive', id: pttId});
   }
