@@ -39,6 +39,8 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   const callInput = $('ft-own-call'), gridInput = $('ft-own-grid');
   const offsetInput = $('ft8-audio-hz'), levelInput = $('ft8-level');
   const parallelInput = $('ft-parallel-qsos'), parallelSetting = $('ft-parallel-qsos-setting');
+  const parallelHint = $('ft-parallel-hint');
+  const maxParallelQsos = Number(parallelInput.max);
   const paritySelect = $('ft8-parity');
   const settings = $('ft-settings');
   const auto = $('ft-auto');
@@ -88,8 +90,11 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     }
     renderView();
   }
+  function pendingRequest(op) {
+    return Array.from(requests.values()).find(request => request.op === op);
+  }
   function pending(op) {
-    return Array.from(requests.values()).some(request => request.op === op);
+    return Boolean(pendingRequest(op));
   }
   function finishRequest(id, ok, text) {
     const entry = requests.get(id);
@@ -133,13 +138,20 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     const callsign = callInput.value.trim().toUpperCase();
     const locator = gridInput.value.trim().toUpperCase();
     if (!settings.checkValidity() || !callsign || !locator) {
-      error = 'Bitte gültige FT-Einstellungen eingeben.';
+      if (parallelInput.valueAsNumber > maxParallelQsos) {
+        error = 'Maximal drei parallele QSOs sind erlaubt.';
+      } else {
+        error = parallelInput.validity.rangeOverflow
+          ? 'QSO-Anzahl oder TX-Offset für Parallelbetrieb verringern.' : 'Bitte gültige FT-Einstellungen eingeben.';
+      }
       renderView();
       return;
     }
     settingsSubmitted = true;
     const values = {callsign, locator, tx_hz: offsetInput.valueAsNumber, tx_level: levelInput.valueAsNumber};
-    if (state.mode === 'FT8') values.max_parallel_qsos = parallelInput.valueAsNumber;
+    if (active && parallelInput.valueAsNumber !== state.max_parallel_qsos) {
+      values.max_parallel_qsos = parallelInput.valueAsNumber;
+    }
     request('ft_config', values, settingsRevision);
   }
   function restoreBrowserSettings() {
@@ -352,6 +364,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
 
   function renderView() {
     const changingMode = pending('ft_mode');
+    const autoRequest = pendingRequest('ft_auto');
     const control = canUseControls();
     onViewState({active, available: state.available, changing: changingMode});
     panel.hidden = !active;
@@ -359,9 +372,13 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     $('ft8-frequency').textContent = radio.dial
       ? `MAIN ${(radio.dial / 1e6).toLocaleString(locale, {minimumFractionDigits:6})} MHz · USB` : 'MAIN';
     modeSelect.value = mode;
-    modeSelect.disabled = !control || changingMode || radio.paused || radio.voiceBusy;
-    auto.value = state.auto;
-    auto.disabled = !control || pending('ft_auto');
+    modeSelect.disabled = !control || changingMode || pending('ft_config') || radio.paused || radio.voiceBusy;
+    const selectedAuto = autoRequest?.values.auto ?? state.auto;
+    if (auto.value !== selectedAuto) auto.value = selectedAuto;
+    auto.disabled = !control || changingMode || !!autoRequest;
+    for (const option of auto.options) {
+      option.disabled = option.value !== 'off' && option.value !== selectedAuto && (!state.configured || settingsDirty);
+    }
     paritySelect.disabled = freeText.disabled = !control;
     $('ft-cq').disabled = !control || pending('ft_cq');
     $('ft8-send').disabled = !control || pending('ft_free_text');
@@ -369,15 +386,16 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     for (const input of stationInputs) {
       input.disabled = !radio.connected || !state.available;
     }
-    parallelSetting.hidden = state.mode !== 'FT8';
-    parallelInput.disabled = parallelSetting.hidden || !radio.connected || !state.available;
+    parallelSetting.hidden = !active;
+    parallelHint.hidden = !active || !parallelHint.textContent;
+    parallelInput.disabled = !control || changingMode;
     const replyDisabled = !control || pending('ft_start_qso');
     for (const log of [ft8Log, ftOwnLog]) {
       for (const line of log.lines) {
         if (line.tagName === 'BUTTON') line.disabled = replyDisabled;
       }
     }
-    const parallel = state.mode === 'FT8' && state.max_parallel_qsos > 1 && state.active_qsos?.length;
+    const parallel = state.max_parallel_qsos > 1 && state.active_qsos?.length;
     const contacts = parallel ? state.active_qsos : [state];
     const qso = contacts.map(contact => [contact.peer,
       parallel ? `${contact.tx_hz} Hz` : '',
@@ -388,11 +406,34 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     $('ft-qso-status').textContent = qso;
     const status = $('ft8-status');
     const needsStation = active && !state.configured;
-    status.textContent = translate(error || (state.sending ? 'Sendet …' : settingsDirty ? 'Speichert …' :
+    status.textContent = translate(error || (state.sending ? 'Sendet …' : autoRequest ? 'FT-Automatik wird umgestellt …' :
+      settingsDirty ? 'Speichert …' :
       needsStation ? 'Für FT-TX Rufzeichen und QTH-Locator eingeben.' : '')) ||
       (outcome ? [outcome.peer, translate(outcome.text)].filter(Boolean).join(' · ') : '');
     status.classList.toggle('error', !!error);
     status.classList.toggle('sending', state.sending && !error);
+  }
+
+  function updateParallelLimit() {
+    if (state.tx_offsets_hz?.length) {
+      parallelInput.max = maxParallelQsos;
+      const matchesSaved = offsetInput.valueAsNumber === state.tx_hz &&
+        parallelInput.valueAsNumber === state.max_parallel_qsos;
+      const offsets = state.tx_offsets_hz.map(offset => offset.toLocaleString(locale)).join(' · ');
+      parallelHint.textContent = matchesSaved ? translate('Geplante TX-Offsets (Hz) {offsets}', {offsets}) : '';
+      return;
+    }
+    if (state.parallel_qso_spacing_hz > 0) {
+      const minOffset = Number(offsetInput.min);
+      const base = Math.max(minOffset, offsetInput.valueAsNumber || minOffset);
+      const offsetLimit = 1 + Math.max(0, Math.floor((state.parallel_max_offset_hz - base) / state.parallel_qso_spacing_hz));
+      const count = Math.min(maxParallelQsos, offsetLimit);
+      parallelInput.max = count;
+      parallelHint.textContent = translate('Bei diesem Audiooffset sind maximal {count} gleichzeitig möglich.', {count});
+      if (count < maxParallelQsos && state.parallel_max_offset_hz - minOffset >= count * state.parallel_qso_spacing_hz) {
+        parallelHint.textContent += ' ' + translate('Für mehr QSOs den Audiooffset senken.');
+      }
+    }
   }
 
   function fillSettings() {
@@ -402,6 +443,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     offsetInput.value = saved ? state.tx_hz : Math.max(200, Math.min(Number(offsetInput.max), Number(preferences.ftAudioHz) || 1500));
     levelInput.value = saved ? state.tx_level : preferences.ftTxLevel ?? 25;
     parallelInput.value = state.max_parallel_qsos ?? 1;
+    updateParallelLimit();
     for (const input of settingsInputs) input.setCustomValidity('');
   }
 
@@ -451,6 +493,8 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
           setMessage(adifDownloadError, '');
           setMessage(qrzStatus, '');
           offsetInput.max = mode === 'FT4' ? 3930 : 3950;
+          parallelInput.value = state.max_parallel_qsos ?? 1;
+          updateParallelLimit();
           const labels = mode === 'FT4' ? [':00 / :15 / :30 / :45', ':07.5 / :22.5 / :37.5 / :52.5'] : [':00 / :30', ':15 / :45'];
           paritySelect.replaceChildren(new Option(translate('Automatisch'), 'auto'), ...labels.map((label, index) => new Option(label, index)));
         }
@@ -502,6 +546,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   function languageChanged() {
     adifDownload.href = language === 'en' ? `${adifPath}?lang=en` : adifPath;
     paritySelect.options[0].textContent = translate('Automatisch');
+    updateParallelLimit();
     for (const node of panel.querySelectorAll('.ft-country')) updateFtCountry(node);
     for (const input of requiredInputs) input.setCustomValidity('');
     applyCqOnly();
@@ -509,8 +554,14 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     renderClock();
   }
 
-  modeSelect.onchange = () => request('ft_mode', {mode: modeSelect.value});
+  function changeMode(next) {
+    saveSettings();
+    request('ft_mode', {mode: next});
+  }
+
+  modeSelect.onchange = () => changeMode(modeSelect.value);
   settings.oninput = () => {
+    updateParallelLimit();
     ++settingsRevision;
     settingsDirty = true;
     error = '';
@@ -562,7 +613,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
 
   return {
     update, handle, addFrame, languageChanged, active: () => active, busy: () => state.busy || state.auto !== 'off',
-    select(enabled) { request('ft_mode', {mode: enabled ? mode : 'off'}); },
+    select(enabled) { changeMode(enabled ? mode : 'off'); },
     setStyle(lower, upper, color) { palette = waterfallColors(color, lower, upper); }
   };
 }

@@ -43,7 +43,7 @@ target_compile_options(icom-lan PRIVATE -Wall -Wextra -Wpedantic)
 add_library(sstv-codec STATIC sstv/decoder.cpp sstv/encoder.cpp)
 target_compile_options(sstv-codec PRIVATE -Wall -Wextra -Wpedantic)
 
-find_package(libft8multi 0.3.2 CONFIG REQUIRED HINTS
+find_package(libft8multi 0.3.3 CONFIG REQUIRED HINTS
     "${CMAKE_CURRENT_SOURCE_DIR}/../../libft8multi/build/install"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../ft8/libft8multi/build/install")
 add_executable(kmcontrol-backend backend.cpp adif-retention.cpp main-control.cpp spectrum.cpp ssb-demod.cpp
@@ -51,6 +51,9 @@ add_executable(kmcontrol-backend backend.cpp adif-retention.cpp main-control.cpp
 target_link_libraries(kmcontrol-backend PRIVATE Qt5::Core Qt5::Network PkgConfig::FFTW LiquidDSP
     ${SPEEXDSP_TARGET} icom-lan libft8multi::libft8multi sstv-codec)
 target_compile_options(kmcontrol-backend PRIVATE -Wall -Wextra -Wpedantic)
+if(libft8multi_VERSION VERSION_GREATER_EQUAL 0.3.5)
+    target_compile_definitions(kmcontrol-backend PRIVATE KMCONTROL_FT_PARALLEL_WRAP)
+endif()
 set_target_properties(kmcontrol-backend PROPERTIES INSTALL_RPATH "$ORIGIN")
 
 find_package(Boost 1.74 REQUIRED)

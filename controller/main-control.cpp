@@ -537,7 +537,7 @@ void MainControl::scheduleDigitalTx(quint64 session, quint64 token, qint64 dialH
     }
     try
     {
-        // The frame already contains the sum of all FT8 streams for this slot.
+        // The frame already contains the sum of all FT streams for this slot.
         auto pcm = resampleFtAudio(playback.frame->samples);
         const auto utc = ft8multi::Time::clock::now();
         const auto steady = Clock::now();

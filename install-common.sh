@@ -165,9 +165,9 @@ find_ft8multi() {
 
 download_ft8multi() {
     local destination=$1
-    # libft8multi 0.3.2, tested with this version of kmcontrol.
-    local revision=26cddb73e2c316a28af829ff92e31d7fbe5c6eac
-    printf '%s\n' 'Lade libft8multi 0.3.2 von GitHub.'
+    # libft8multi 0.3.5, tested with this version of kmcontrol.
+    local revision=b7126eac18a69a4c76b58c47574df6efe1ead8b7
+    printf '%s\n' 'Lade libft8multi 0.3.5 von GitHub.'
     git init --quiet "$destination"
     git -C "$destination" fetch --quiet --depth=1 https://github.com/dj0abr/libft8multi.git "$revision" ||
         fail 'libft8multi konnte nicht von GitHub geladen werden. Setze LIBFT8MULTI_SOURCE_DIR oder LIBFT8MULTI_ROOT.'
