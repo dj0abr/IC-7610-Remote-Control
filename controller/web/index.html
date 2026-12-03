@@ -342,7 +342,9 @@
         <section id="ft8-panel" class="ft8-panel" aria-label="FT4/FT8" hidden>
           <header class="ft-mode-toolbar">
             <div class="ft-slot-header">
-              <span id="ft8-frequency" class="ft-frequency">MAIN</span>
+              <select id="ft8-frequency" class="ft-frequency" aria-label="MAIN-Frequenz" data-i18n="aria-label" disabled>
+                <option value="">MAIN</option>
+              </select>
               <div class="ft-slot-meter">
                 <time id="ft-utc-clock">--:--:-- UTC</time>
                 <progress id="ft-slot-progress" value="0" max="15" aria-label="Fortschritt im UTC-Slot" data-i18n="aria-label"></progress>

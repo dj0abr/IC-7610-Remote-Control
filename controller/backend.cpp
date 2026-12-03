@@ -139,22 +139,38 @@ std::optional<ft8multi::Mode> parseFtMode(const QString& mode)
     return std::nullopt;
 }
 
-qint64 ftStandardFrequency(const Band& band, ft8multi::Mode mode)
+struct FtDialFrequencies
 {
+    int standard = 0;
+    int alternate = 0;
+
+    QJsonArray toJson() const
+    {
+        return standard ? QJsonArray{standard, alternate} : QJsonArray{};
+    }
+};
+
+FtDialFrequencies ftDialFrequencies(const Band& band, ft8multi::Mode mode)
+{
+    constexpr int alternateOffsetHz = 3000;
     struct Frequencies
     {
         const char* bandId;
         int ft8;
         int ft4;
+        int ft8Alternate = 0;
+        int ft4Alternate = 0;
     };
     static constexpr Frequencies frequencies[]{
         {"160m", 1840000, 0},
         {"80m", 3573000, 3575000},
         {"60m", 5357000, 5357000},
         {"40m", 7074000, 7047500},
-        {"30m", 10136000, 10140000},
+        // IARU proposal FN22-C4-06 lists 10.133 MHz for FT8 and 18.097 MHz for FT4 DX.
+        // On 17 m the +3 kHz FT4 fallback can put USB signals in the beacon segment.
+        {"30m", 10136000, 10140000, 10133000},
         {"20m", 14074000, 14080000},
-        {"17m", 18100000, 18104000},
+        {"17m", 18100000, 18104000, 0, 18097000},
         {"15m", 21074000, 21140000},
         {"12m", 24915000, 24919000},
         {"10m-low", 28074000, 28180000},
@@ -163,10 +179,14 @@ qint64 ftStandardFrequency(const Band& band, ft8multi::Mode mode)
     {
         if (band.id == QLatin1String(entry.bandId))
         {
-            return mode == ft8multi::Mode::FT4 ? entry.ft4 : entry.ft8;
+            const bool ft4 = mode == ft8multi::Mode::FT4;
+            const int standard = ft4 ? entry.ft4 : entry.ft8;
+            const int alternate = ft4 ? entry.ft4Alternate : entry.ft8Alternate;
+            return standard ? FtDialFrequencies{standard, alternate ? alternate : standard + alternateOffsetHz}
+                            : FtDialFrequencies{};
         }
     }
-    return 0;
+    return {};
 }
 
 QString ftModeName(ft8multi::Mode mode)
@@ -352,6 +372,9 @@ QJsonObject describeBand(const Band& band)
         {QStringLiteral("display_low_hz"), band.displayLowHz},
         {QStringLiteral("display_high_hz"), band.displayHighHz},
         {QStringLiteral("center_hz"), band.centerHz},
+        {QStringLiteral("ft_dial_hz"), QJsonObject{
+            {QStringLiteral("FT4"), ftDialFrequencies(band, ft8multi::Mode::FT4).toJson()},
+            {QStringLiteral("FT8"), ftDialFrequencies(band, ft8multi::Mode::FT8).toJson()}}},
     };
 }
 
@@ -1102,6 +1125,34 @@ private:
         ftReply(request, true);
     }
 
+    void selectFtFrequency(const QJsonObject& request)
+    {
+        if (!m_ftMode || !m_desired || request.value(QStringLiteral("band")).toString() != m_desired->id ||
+            request.value(QStringLiteral("mode")).toString() != ftModeName(*m_ftMode))
+        {
+            ftReply(request, false, QStringLiteral("FT-Band oder Betriebsart wurde geändert."));
+            return;
+        }
+
+        const auto frequencies = ftDialFrequencies(*m_desired, *m_ftMode);
+        const int hz = request.value(QStringLiteral("hz")).toInt(-1);
+        if (!frequencies.standard || (hz != frequencies.standard && hz != frequencies.alternate))
+        {
+            ftReply(request, false, QStringLiteral("Ungültige FT-Frequenz für dieses Band."));
+            return;
+        }
+        if (m_rxPaused || m_clientPttId || m_ftRadio || streamTxBusy())
+        {
+            ftReply(request, false, QStringLiteral("Frequenz kann während TX nicht geändert werden."));
+            return;
+        }
+        if (hz != m_mainHz || !m_mainConfirmed)
+        {
+            tuneMain(hz, hz);
+        }
+        ftReply(request, true);
+    }
+
     void setFtMode(std::optional<ft8multi::Mode> mode)
     {
         stopFt();
@@ -1118,7 +1169,7 @@ private:
             m_ftPoll.start();
             if (m_desired)
             {
-                const auto frequency = ftStandardFrequency(*m_desired, *mode);
+                const auto frequency = ftDialFrequencies(*m_desired, *mode).standard;
                 if (frequency && (frequency != m_mainHz || !m_mainConfirmed))
                 {
                     tuneMain(frequency, frequency);
@@ -1672,6 +1723,11 @@ private:
         if (operation == QStringLiteral("ft_mode"))
         {
             selectFtMode(request);
+            return;
+        }
+        if (operation == QStringLiteral("ft_frequency"))
+        {
+            selectFtFrequency(request);
             return;
         }
         if (operation == QStringLiteral("ft_config"))
@@ -2493,7 +2549,7 @@ private:
 
     void tuneMainToBand(const Band& band)
     {
-        const auto frequency = m_ftMode ? ftStandardFrequency(band, *m_ftMode) : 0;
+        const auto frequency = m_ftMode ? ftDialFrequencies(band, *m_ftMode).standard : 0;
         if (frequency)
         {
             tuneMain(frequency, frequency);

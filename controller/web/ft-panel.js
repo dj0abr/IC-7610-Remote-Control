@@ -36,6 +36,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   let palette = waterfallColors('blue', -120, -25);
   let waterfallAt = 0;
   const modeSelect = $('ft-mode');
+  const frequencySelect = $('ft8-frequency');
   const callInput = $('ft-own-call'), gridInput = $('ft-own-grid');
   const offsetInput = $('ft8-audio-hz'), levelInput = $('ft8-level');
   const parallelInput = $('ft-parallel-qsos'), parallelSetting = $('ft-parallel-qsos-setting');
@@ -126,7 +127,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     return active && radio.connected && state.available;
   }
   function requestTransmission(op, values) {
-    if (!canUseControls() || !state.configured || settingsDirty || pending('ft_mode')) {
+    if (!canUseControls() || !state.configured || settingsDirty || pending('ft_mode') || pending('ft_frequency')) {
       renderView();
       return;
     }
@@ -362,26 +363,49 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     if (nextTx.textContent !== countdown) nextTx.textContent = countdown;
   }
 
+  function renderFrequency(control, changingMode, changingFrequency) {
+    const frequencies = radio.band?.ft_dial_hz?.[mode] ?? [];
+    const presetSelected = frequencies.includes(radio.dial);
+    const format = hz => `${(hz / 1e6).toLocaleString(locale, {minimumFractionDigits:6})} MHz`;
+    const options = frequencies.map((hz, index) => [String(hz),
+      `${format(hz)} · ${translate(index === 0 ? 'Standard' : 'Ausweichfrequenz')}`]);
+    if (!presetSelected) {
+      options.unshift(['', radio.dial ? `MAIN ${format(radio.dial)} · USB` : 'MAIN']);
+    }
+    if (frequencySelect.length !== options.length || options.some(([value, label], index) =>
+      frequencySelect.options[index].value !== value || frequencySelect.options[index].text !== label)) {
+      frequencySelect.replaceChildren(...options.map(([value, label]) => {
+        const option = new Option(label, value);
+        option.disabled = !value;
+        return option;
+      }));
+    }
+    const selected = presetSelected ? String(radio.dial) : '';
+    if (frequencySelect.value !== selected) frequencySelect.value = selected;
+    frequencySelect.disabled = !control || !frequencies.length || changingMode || changingFrequency ||
+      radio.paused || radio.voiceBusy || state.sending;
+  }
+
   function renderView() {
     const changingMode = pending('ft_mode');
+    const changingFrequency = pending('ft_frequency');
     const autoRequest = pendingRequest('ft_auto');
     const control = canUseControls();
     onViewState({active, available: state.available, changing: changingMode});
     panel.hidden = !active;
     $('ft-clear').hidden = !active;
-    $('ft8-frequency').textContent = radio.dial
-      ? `MAIN ${(radio.dial / 1e6).toLocaleString(locale, {minimumFractionDigits:6})} MHz · USB` : 'MAIN';
+    renderFrequency(control, changingMode, changingFrequency);
     modeSelect.value = mode;
-    modeSelect.disabled = !control || changingMode || pending('ft_config') || radio.paused || radio.voiceBusy;
+    modeSelect.disabled = !control || changingMode || changingFrequency || pending('ft_config') || radio.paused || radio.voiceBusy;
     const selectedAuto = autoRequest?.values.auto ?? state.auto;
     if (auto.value !== selectedAuto) auto.value = selectedAuto;
-    auto.disabled = !control || changingMode || !!autoRequest;
+    auto.disabled = !control || changingMode || changingFrequency || !!autoRequest;
     for (const option of auto.options) {
       option.disabled = option.value !== 'off' && option.value !== selectedAuto && (!state.configured || settingsDirty);
     }
     paritySelect.disabled = freeText.disabled = !control;
-    $('ft-cq').disabled = !control || pending('ft_cq');
-    $('ft8-send').disabled = !control || pending('ft_free_text');
+    $('ft-cq').disabled = !control || changingFrequency || pending('ft_cq');
+    $('ft8-send').disabled = !control || changingFrequency || pending('ft_free_text');
     $('ft8-stop').disabled = !control || pending('ft_abort');
     for (const input of stationInputs) {
       input.disabled = !radio.connected || !state.available;
@@ -389,7 +413,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     parallelSetting.hidden = !active;
     parallelHint.hidden = !active || !parallelHint.textContent;
     parallelInput.disabled = !control || changingMode;
-    const replyDisabled = !control || pending('ft_start_qso');
+    const replyDisabled = !control || changingFrequency || pending('ft_start_qso');
     for (const log of [ft8Log, ftOwnLog]) {
       for (const line of log.lines) {
         if (line.tagName === 'BUTTON') line.disabled = replyDisabled;
@@ -560,6 +584,11 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   }
 
   modeSelect.onchange = () => changeMode(modeSelect.value);
+  frequencySelect.onchange = () => {
+    if (!frequencySelect.disabled && frequencySelect.value) {
+      request('ft_frequency', {band: radio.band.id, mode, hz: Number(frequencySelect.value)});
+    }
+  };
   settings.oninput = () => {
     updateParallelLimit();
     ++settingsRevision;
