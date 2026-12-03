@@ -2067,6 +2067,10 @@ private:
                 row.insert(QStringLiteral("decode_id"), QString::number(id));
                 row.insert(QStringLiteral("snr_db"), event.rx->snr_db);
                 row.insert(QStringLiteral("dt_s"), event.rx->dt_seconds);
+                if (event.rx->worked_recently.has_value())
+                {
+                    row.insert(QStringLiteral("worked_recently"), *event.rx->worked_recently);
+                }
             }
             else if (event.audio_start)
             {

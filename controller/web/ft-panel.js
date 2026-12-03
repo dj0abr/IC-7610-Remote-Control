@@ -180,7 +180,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     const clickable = !!source && source !== own;
     const line = document.createElement(clickable ? 'button' : 'div');
     line.className = 'ft-decode-line';
-    line.toggleAttribute('data-ft-cq', message.cq);
+    if (message.cq) line.dataset.ftCq = message.worked_recently === false ? 'unworked' : '';
     const metadata = `${utcLabel(slot)} ${String(snr_db).padStart(3)} dB ${dt_s.toFixed(2).padStart(5)} s ${hz.toFixed(0).padStart(4)} Hz  `;
     // Keep the exact on-air text, including hash brackets and directed CQ qualifiers.
     const words = text.split(' ');

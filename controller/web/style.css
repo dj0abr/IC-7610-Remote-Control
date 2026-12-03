@@ -580,7 +580,8 @@ button:not(:disabled):hover { border-color: var(--accent); }
 }
 .ft-waterfall-axis span:first-child { text-align: left; }
 .ft-waterfall-axis span:last-child { text-align: right; }
-.ft-decode-line { display: block; width: 100%; padding: 0 3px; border: 0; border-radius: 3px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: inherit; background: transparent; }
+.ft-decode-line { display: block; width: 100%; padding: 0 3px; border: 0; border-radius: 3px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--ft-decode-color, inherit); background: transparent; }
+.ft-decode-line[data-ft-cq="unworked"] { --ft-decode-color: #ff818c; }
 .ft-decode-fields {
   display: flex;
   flex-wrap: wrap;
@@ -609,7 +610,7 @@ button:not(:disabled):hover { border-color: var(--accent); }
   background-image: url('./dxcc-flags.png');
   background-repeat: no-repeat;
 }
-button.ft-decode-line:enabled { color: var(--accent); cursor: pointer; }
+button.ft-decode-line:enabled { color: var(--ft-decode-color, var(--accent)); cursor: pointer; }
 button.ft-decode-line:enabled:hover, button.ft-decode-line:focus-visible { background: var(--inset); }
 button.ft-decode-line:disabled { opacity: 1; }
 #ft8-log[data-cq-only] .ft-decode-line:not([data-ft-cq]) { display: none; }
