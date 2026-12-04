@@ -85,7 +85,7 @@ Under **Setup**, select the radio and audio devices for the web interface.
 
 Enter the **IC-7610 IP address**. The installation script has already set the Pi’s address. Under **Output device** and **Input device**, select the speakers or headphones and the microphone on the device running your browser. If you only see **System default**, use the corresponding button to grant access to the devices.
 
-For transmit audio, set **MENU → SET → Connectors → MOD Input → DATA OFF MOD** to **LAN** on the IC-7610 and turn **Split** off.
+On the IC-7610, open **MENU → SET → Connectors → MOD Input**. Set **DATA OFF MOD** to **LAN** for voice and **DATA1 MOD** to **LAN** for FT4, FT8, RTTY and SSTV. Turn **Split** off for transmit.
 
 ## Turn on audio
 
@@ -141,7 +141,7 @@ Select **SSTV** under **Receive view** to open the send and receive images and t
 ### Sending an image
 
 1. Choose **TX mode** before preparing the image. Drop a file onto the TX preview or click the preview to select one. The preview fits the image to the selected mode. Use **Edit image** to place callsigns, a locator, or one of five reusable text fields.
-2. For TX, the IC-7610 must confirm the MAIN frequency and selected sideband. Turn off DATA and Split, and set `DATA OFF MOD` to `LAN`. Adjust **TX level** for the SSTV audio and **RF power** for the radio's output.
+2. For TX, the IC-7610 must confirm the MAIN frequency and the selected sideband with DATA1 active. Turn off Split and set `DATA1 MOD` to `LAN`. Adjust **TX level** for the SSTV audio and **RF power** for the radio's output.
 3. Click **Start**. After the upload and SSTV header, a white line follows the image rows as the radio sends them. Click **Stop** to interrupt the transmission.
 
 [Controller and protocol details (German)](controller/README.md#sstv)

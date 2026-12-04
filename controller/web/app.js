@@ -191,7 +191,7 @@ function renderReceiveView() {
   choices.sstv.checked = sstvActive;
   choices.zoom.disabled = switching;
   choices.ft.disabled = switching || !ftView.available || !connected || (!ftView.active && voiceBusy);
-  choices.rtty.disabled = switching || !connected || !rttyState;
+  choices.rtty.disabled = switching || !connected || !rttyState || (!rttyActive && voiceBusy);
   choices.sstv.disabled = switching || !connected || !sstvState || (!sstvActive && voiceBusy);
   element('zoom').hidden = ftView.active || rttyActive || sstvActive;
   rtty.update({
@@ -284,7 +284,8 @@ function setMicrophoneError(text) {
 }
 
 function canStartPtt() {
-  return audioEnabled && microphone.ready && tx.ready && tx.phase === 'rx' && !ft.busy() && !streamTxBusy();
+  return audioEnabled && microphone.ready && tx.ready && tx.phase === 'rx' && !ftView.active && !ft.busy() &&
+    !rttyState?.enabled && (sstvState?.mode ?? 'off') === 'off' && !streamTxBusy();
 }
 
 function renderTx() {
@@ -1051,7 +1052,7 @@ function control(message) {
       }
       break;
     case 'main-sideband':
-      setMessage(modeSelect, message.text || `MAIN am IC-7610: ${message.mode}`, 'title');
+      setMessage(modeSelect, message.text || `MAIN am IC-7610: ${message.mode}${message.data ? '-D1' : ''}`, 'title');
       break;
     case 'rx-filter':
       installFilter(message);
@@ -1074,6 +1075,7 @@ function control(message) {
     case 'rtty-state':
       rttyState = message;
       renderReceiveView();
+      renderTx();
       break;
     case 'rtty-tx-reply':
     case 'rtty-tx-state':
@@ -1082,6 +1084,7 @@ function control(message) {
     case 'sstv-state':
       sstvState = message;
       renderReceiveView();
+      renderTx();
       break;
     case 'sstv-tx-upload':
     case 'sstv-tx-state':

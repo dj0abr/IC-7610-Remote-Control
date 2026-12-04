@@ -79,7 +79,6 @@ void MainControl::start(const QString& address, quint64 session)
     stop();
     if (address != m_address)
     {
-        m_compressorBeforeDigital.reset();
         m_usbFilterBeforeFt.reset();
     }
     m_address = address;
@@ -98,25 +97,11 @@ void MainControl::start(const QString& address, quint64 session)
 void MainControl::stop()
 {
     m_timer->stop();
-    const bool restoreVoiceMode = m_ftRadioSettingsActive || m_usbFilterBeforeFt.has_value();
-    m_ftRadioSettingsActive = false;
+    const bool restoreVoiceMode = m_receiveMode != ReceiveMode::Voice || m_mainModePending || m_usbFilterBeforeFt;
+    m_receiveMode = ReceiveMode::Voice;
     if (m_radio)
     {
         m_radio->releasePtt();
-        if (m_compressorBeforeDigital)
-        {
-            try
-            {
-                if (!m_radio->transmitting())
-                {
-                    applyDigitalCompressor(false);
-                }
-            }
-            catch (const std::exception& error)
-            {
-                qWarning("TX-Kompressor nach Digitalbetrieb: %s", error.what());
-            }
-        }
         if (restoreVoiceMode)
         {
             try
@@ -128,7 +113,7 @@ void MainControl::stop()
             }
             catch (const std::exception& error)
             {
-                qWarning("MAIN-Betriebsart nach FT: %s", error.what());
+                qWarning("MAIN-Betriebsart beim Trennen: %s", error.what());
             }
         }
     }
@@ -142,7 +127,7 @@ void MainControl::stop()
         m_digitalTx.reset();
     }
     m_radioSettings = {};
-    m_voiceSideband.reset();
+    m_sideband.reset();
     m_mainModePending = false;
     m_micGainDue.reset();
     m_lastFrequency = 0;
@@ -306,7 +291,8 @@ bool MainControl::processStreamTx(Clock::time_point now, bool settingWritePendin
             return false;
         }
         QString error;
-        if (!m_radio->txAudioReady() || m_ownedTx || currentPtt().id || m_externalTx || m_ftRadioSettingsActive)
+        if (!m_radio->txAudioReady() || m_ownedTx || currentPtt().id || m_externalTx ||
+            m_receiveMode != ReceiveMode::Data)
         {
             error = QStringLiteral("TX ist belegt oder nicht bereit.");
         }
@@ -318,9 +304,9 @@ bool MainControl::processStreamTx(Clock::time_point now, bool settingWritePendin
         {
             error = QStringLiteral("MAIN wurde umgestimmt.");
         }
-        else if (!m_radio->voiceTxMode(request->sideband))
+        else if (!m_radio->digitalTxMode(request->sideband))
         {
-            error = streamError(QStringLiteral("%1-TX erfordert das gewählte Seitenband ohne DATA und Split."));
+            error = streamError(QStringLiteral("%1-TX erfordert das gewählte Seitenband mit DATA1 und ausgeschaltetes Split."));
         }
         if (!error.isEmpty())
         {
@@ -328,7 +314,6 @@ bool MainControl::processStreamTx(Clock::time_point now, bool settingWritePendin
             return true;
         }
 
-        applyDigitalCompressor(true);
         if (!active())
         {
             return true;
@@ -600,13 +585,9 @@ bool MainControl::processDigitalTx(Clock::time_point now, bool settingWritePendi
         {
             detail = "MAIN wurde umgestimmt.";
         }
-        else if (!m_radio->digitalTxMode())
+        else if (m_receiveMode != ReceiveMode::Ft || !m_radio->digitalTxMode(icom::Sideband::Usb))
         {
-            detail = "FT-TX erfordert MAIN in USB ohne DATA und ausgeschaltetes Split.";
-        }
-        else if (!m_ftRadioSettingsActive || !m_compressorBeforeDigital || m_radio->compressor() != 0)
-        {
-            detail = "TX-Kompressor ist für FT noch nicht ausgeschaltet.";
+            detail = "FT-TX erfordert MAIN in USB-D1 und ausgeschaltetes Split.";
         }
         else if (!m_usbFilterBeforeFt || m_radio->mainIfFilterWidthCode() != icom::maxSsbIfFilterWidthCode ||
                  m_radio->mainTwinPbt() != icom::centeredTwinPbt)
@@ -792,7 +773,7 @@ bool MainControl::processTx(Clock::time_point now, bool settingWritePending)
         reportTx(QStringLiteral("tx"), false, QStringLiteral("TX am Funkgerät"));
         return true;
     }
-    if (!m_radio->voiceTxMode())
+    if (m_receiveMode != ReceiveMode::Voice || !m_radio->voiceTxMode())
     {
         cancelPtt(id);
         reportTx(QStringLiteral("rx"), true, QStringLiteral("Für den Test SSB ohne DATA und ohne Split wählen."));
@@ -836,7 +817,7 @@ void MainControl::setRadioSetting(quint64 session, int index, int value)
 {
     if (session == m_session && m_radio && m_txPhase == QStringLiteral("rx") &&
         index >= 0 && index < RadioSettingCount && value >= 0 && value <= radioSettings[index].maximum &&
-        (index != Compressor || (!m_ftRadioSettingsActive && !m_compressorBeforeDigital)))
+        (index != Compressor || (m_receiveMode == ReceiveMode::Voice && !m_mainModePending)))
     {
         auto& setting = m_radioSettings[index];
         if (setting.value >= 0)
@@ -846,54 +827,34 @@ void MainControl::setRadioSetting(quint64 session, int index, int value)
     }
 }
 
-void MainControl::setVoiceSideband(quint64 session, bool usb)
+void MainControl::setReceiveMode(quint64 session, icom::Sideband sideband, ReceiveMode mode)
 {
-    if (session == m_session)
-    {
-        m_voiceSideband = usb ? icom::Sideband::Usb : icom::Sideband::Lsb;
-        if (!m_ftRadioSettingsActive)
-        {
-            m_mainModePending = true;
-        }
-        m_nextMainModeRead = 0;
-    }
-}
-
-void MainControl::setFtRadioSettings(quint64 session, bool active)
-{
-    if (session != m_session || active == m_ftRadioSettingsActive)
+    if (session != m_session)
     {
         return;
     }
-    m_ftRadioSettingsActive = active;
+    if ((m_receiveMode == ReceiveMode::Voice) != (mode == ReceiveMode::Voice))
+    {
+        auto& compressor = m_radioSettings[Compressor];
+        compressor.requested.reset();
+        compressor.nextRead = 0;
+    }
+    m_receiveMode = mode;
+    m_sideband = sideband;
     m_mainModePending = true;
     m_nextMainModeRead = 0;
-    auto& setting = m_radioSettings[Compressor];
-    setting.requested.reset();
-    setting.nextRead = 0;
 }
 
 void MainControl::applyFtUsbFilter()
 {
-    const int preset = m_radio->setMainSideband(icom::Sideband::Usb);
+    const auto previousPreset = m_usbFilterBeforeFt ? std::optional<int>(m_usbFilterBeforeFt->preset) : std::nullopt;
+    const int preset = m_radio->setMainSideband(icom::Sideband::Usb, icom::DataMode::Data1, previousPreset);
     if (!m_usbFilterBeforeFt)
     {
         m_usbFilterBeforeFt = UsbFilter{preset, m_radio->mainIfFilterWidthCode(), m_radio->mainTwinPbt()};
     }
-    const auto [previousPreset, previousWidth, previousPbt] = *m_usbFilterBeforeFt;
-    if (preset != previousPreset)
-    {
-        if (m_radio->transmitting())
-        {
-            return;
-        }
-        m_radio->setMainUsbFilterPreset(previousPreset);
-        if (m_radio->mainUsbFilterPreset() != previousPreset)
-        {
-            throw std::runtime_error("IC-7610 bestätigt die MAIN-USB-Filterwahl nicht.");
-        }
-    }
-    const int width = m_ftRadioSettingsActive ? icom::maxSsbIfFilterWidthCode : previousWidth;
+    const bool ft = m_receiveMode == ReceiveMode::Ft;
+    const int width = ft ? icom::maxSsbIfFilterWidthCode : m_usbFilterBeforeFt->widthCode;
     if (m_radio->mainIfFilterWidthCode() != width)
     {
         if (m_radio->transmitting())
@@ -907,7 +868,7 @@ void MainControl::applyFtUsbFilter()
         }
     }
     // The radio resets both Twin PBT positions when the IF bandwidth changes.
-    const auto& pbt = m_ftRadioSettingsActive ? icom::centeredTwinPbt : previousPbt;
+    const auto& pbt = ft ? icom::centeredTwinPbt : m_usbFilterBeforeFt->twinPbt;
     if (m_radio->mainTwinPbt() != pbt)
     {
         if (m_radio->transmitting())
@@ -920,7 +881,7 @@ void MainControl::applyFtUsbFilter()
             throw std::runtime_error("IC-7610 bestätigt MAIN Twin PBT nicht.");
         }
     }
-    if (!m_ftRadioSettingsActive)
+    if (!ft)
     {
         m_usbFilterBeforeFt.reset();
     }
@@ -928,68 +889,47 @@ void MainControl::applyFtUsbFilter()
 
 void MainControl::applyMainMode()
 {
-    if (m_ftRadioSettingsActive || m_usbFilterBeforeFt)
+    if (m_receiveMode == ReceiveMode::Ft || m_usbFilterBeforeFt)
     {
         applyFtUsbFilter();
     }
-    if (!m_ftRadioSettingsActive && !m_usbFilterBeforeFt && m_voiceSideband)
+    if (m_receiveMode != ReceiveMode::Ft && !m_usbFilterBeforeFt && m_sideband)
     {
-        m_radio->setMainSideband(*m_voiceSideband);
+        const auto dataMode = m_receiveMode == ReceiveMode::Data ? icom::DataMode::Data1 : icom::DataMode::Off;
+        m_radio->setMainSideband(*m_sideband, dataMode);
     }
 }
 
 void MainControl::updateMainMode(qint64 now)
 {
-    if (now < m_nextMainModeRead || (!m_mainModePending && !m_ftRadioSettingsActive && !m_usbFilterBeforeFt))
+    const bool ft = m_receiveMode == ReceiveMode::Ft;
+    if (now < m_nextMainModeRead || (!m_mainModePending && !ft && !m_usbFilterBeforeFt))
     {
         return;
     }
-    const bool usb = m_ftRadioSettingsActive || m_voiceSideband == icom::Sideband::Usb;
+    const bool usb = ft || m_sideband == icom::Sideband::Usb;
+    const bool data = m_receiveMode != ReceiveMode::Voice;
     try
     {
         const bool checkRequested = m_mainModePending || m_nextMainModeRead == 0;
         applyMainMode();
         m_mainModePending = false;
         m_nextMainModeRead = m_clock.elapsed() + 500;
-        if (checkRequested && (m_ftRadioSettingsActive || (m_voiceSideband && !m_usbFilterBeforeFt)))
+        if (checkRequested && (ft || (m_sideband && !m_usbFilterBeforeFt)))
         {
-            emit sidebandChanged(m_session, usb, {});
+            if (!data)
+            {
+                m_radioSettings[Compressor].nextRead = 0;
+            }
+            emit sidebandChanged(m_session, usb, data, {});
         }
     }
     catch (const std::exception& error)
     {
         m_mainModePending = true;
         m_nextMainModeRead = m_clock.elapsed() + 1500;
-        emit sidebandChanged(m_session, usb, QString::fromUtf8(error.what()));
+        emit sidebandChanged(m_session, usb, data, QString::fromUtf8(error.what()));
     }
-}
-
-int MainControl::applyDigitalCompressor(bool active)
-{
-    int current = m_radio->compressor();
-    if (!m_compressorBeforeDigital)
-    {
-        m_compressorBeforeDigital = current;
-    }
-    const int target = active ? 0 : *m_compressorBeforeDigital;
-    if (current != target)
-    {
-        if (m_radio->transmitting())
-        {
-            throw std::runtime_error("Der IC-7610 sendet.");
-        }
-        m_radio->setCompressor(target);
-        current = m_radio->compressor();
-        if (current != target)
-        {
-            throw std::runtime_error("IC-7610 bestätigt den TX-Kompressorwert nicht.");
-        }
-    }
-    if (!active)
-    {
-        m_compressorBeforeDigital.reset();
-    }
-    return current;
 }
 
 void MainControl::bandChanged(quint64 session)
@@ -1032,9 +972,7 @@ void MainControl::updateRadioSettings(qint64 now)
     auto next = std::ranges::find_if(m_radioSettings, [](const auto& setting) { return setting.requested.has_value(); });
     if (next == m_radioSettings.end())
     {
-        const auto compressor = m_radioSettings.begin() + Compressor;
-        next = (m_ftRadioSettingsActive || m_compressorBeforeDigital) && now >= compressor->nextRead
-            ? compressor : std::ranges::min_element(m_radioSettings, {}, &SettingState::nextRead);
+        next = std::ranges::min_element(m_radioSettings, {}, &SettingState::nextRead);
         if (now < next->nextRead)
         {
             return;
@@ -1059,14 +997,17 @@ void MainControl::updateRadioSettings(qint64 now)
     }
 
     int value = -1;
-    try
+    // The IC-7610 disables speech compression in SSB-D.
+    if (index != Compressor || (m_receiveMode == ReceiveMode::Voice && !m_mainModePending))
     {
-        value = index == Compressor && (m_ftRadioSettingsActive || m_compressorBeforeDigital)
-            ? applyDigitalCompressor(m_ftRadioSettingsActive) : ((*m_radio).*command.read)();
-    }
-    catch (const std::exception&)
-    {
-        text = QStringLiteral("%1 konnte nicht vom IC-7610 gelesen werden.").arg(label);
+        try
+        {
+            value = ((*m_radio).*command.read)();
+        }
+        catch (const std::exception&)
+        {
+            text = QStringLiteral("%1 konnte nicht vom IC-7610 gelesen werden.").arg(label);
+        }
     }
     next->nextRead = m_clock.elapsed() + (value >= 0 ? 500 : 1500);
     if (value != next->value || requested || text != next->text)
@@ -1116,17 +1057,16 @@ void MainControl::updateRadio()
             radio->connectDefault(icom::defaultControlPort, true);
             m_radio = std::move(radio);
             m_micGainDue = 0;
-            m_mainModePending = m_voiceSideband || m_ftRadioSettingsActive || m_usbFilterBeforeFt;
+            m_mainModePending = m_sideband || m_usbFilterBeforeFt;
         }
 
         m_radio->service();
         const bool micGainDue = m_micGainDue && now >= *m_micGainDue;
         const bool settingWritePending = micGainDue || m_mainModePending ||
             std::ranges::any_of(m_radioSettings, [](const auto& setting) { return setting.requested.has_value(); });
-        const bool restoringVoiceSettings = !m_ftRadioSettingsActive && (m_compressorBeforeDigital || m_usbFilterBeforeFt);
         if (processDigitalTx(Clock::now(), settingWritePending) ||
             processStreamTx(Clock::now(), settingWritePending) ||
-            processTx(Clock::now(), settingWritePending || restoringVoiceSettings))
+            processTx(Clock::now(), settingWritePending))
         {
             return;
         }
@@ -1169,7 +1109,7 @@ void MainControl::updateRadio()
                 m_completedRevision = requested->revision;
                 m_requested.reset();
                 // A frequency change across bands can select another mode on the radio.
-                if (m_ftRadioSettingsActive || (m_voiceSideband && requested->lowHz != requested->highHz))
+                if (m_receiveMode != ReceiveMode::Voice || (m_sideband && requested->lowHz != requested->highHz))
                 {
                     m_mainModePending = true;
                     m_nextMainModeRead = 0;

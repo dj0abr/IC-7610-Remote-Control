@@ -93,7 +93,7 @@ Im **Setup** legst du fest, welches Funkgerät und welche Audiogeräte die Webob
 
 Trage **IP des IC-7610** ein. Die Pi-Adresse ist nach der Skriptinstallation bereits gesetzt. Wähle unter **Wiedergabegerät** und **Eingabegerät** die Lautsprecher oder Kopfhörer und das Mikrofon deines Browser-Geräts. Wenn nur **Systemstandard** erscheint, gib die Geräte über die entsprechende Schaltfläche frei.
 
-Stelle für den Sendeton am IC-7610 **MENU → SET → Connectors → MOD Input → DATA OFF MOD** auf **LAN** und schalte **Split** aus.
+Öffne am IC-7610 **MENU → SET → Connectors → MOD Input**. Stelle für Phonie **DATA OFF MOD** auf **LAN** und für FT4, FT8, RTTY und SSTV **DATA1 MOD** auf **LAN**. Schalte zum Senden **Split** aus.
 
 ## Audio einschalten
 
@@ -149,7 +149,7 @@ Wähle unter **Empfangsansicht** den Eintrag **SSTV**. Die Ansicht zeigt das Sen
 ### Ein Bild senden
 
 1. Wähle die **TX-Betriebsart** und ziehe eine Bilddatei auf die TX-Vorschau oder klicke darauf, um eine Datei auszuwählen. Die Vorschau passt das Bild an das gewählte Format an. Unter **Bild bearbeiten** kannst du Rufzeichen, Locator und eines von fünf wiederverwendbaren Freitextfeldern platzieren.
-2. Für TX muss der IC-7610 die MAIN-Frequenz und das gewählte Seitenband bestätigen. Schalte DATA und Split aus und stelle `DATA OFF MOD` auf `LAN`. Mit **TX-Pegel** regelst du das SSTV-Audio, mit **Sendeleistung** die HF-Leistung.
+2. Für TX muss der IC-7610 die MAIN-Frequenz und das gewählte Seitenband mit DATA1 bestätigen. Schalte Split aus und stelle `DATA1 MOD` auf `LAN`. Mit **TX-Pegel** regelst du das SSTV-Audio, mit **Sendeleistung** die HF-Leistung.
 3. Klicke auf **Start**. Nach dem Hochladen und der SSTV-Moduskennung folgt eine weiße Linie im TX-Bild den gesendeten Zeilen. **Stopp** bricht die Sendung ab.
 
 [Details zum Controller und zum Protokoll](controller/README.md#sstv)

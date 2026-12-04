@@ -738,20 +738,24 @@ public:
         return bytes[0] == 1;
     }
 
-    bool voiceTxMode(std::optional<Sideband> expectedSideband)
+    bool voiceTxMode()
     {
         const auto split = exchangeCiv(std::array<Byte, 1>{0x0f}, false, 1, 120ms);
         const auto mode = exchangeCiv(std::array<Byte, 1>{0x04}, false, 1, 120ms);
         const auto data = exchangeCiv(std::array<Byte, 2>{0x1a, 0x06}, false, 1, 120ms);
         return split.size() == 1 && split[0] == 0 && !mode.empty() && mode[0] <= 1 &&
-               (!expectedSideband || mode[0] == static_cast<Byte>(*expectedSideband)) &&
                !data.empty() && data[0] == 0;
     }
 
-    bool digitalTxMode()
+    bool digitalTxMode(Sideband sideband)
     {
         const auto split = exchangeCiv(std::array<Byte, 1>{0x0f}, false, 1, 120ms);
-        return split.size() == 1 && split[0] == 0 && mainUsbFilterPreset().has_value();
+        if (split.size() != 1 || split[0] != 0)
+        {
+            return false;
+        }
+        const auto main = readMainMode();
+        return main[0] == static_cast<Byte>(sideband) && main[1] == static_cast<Byte>(DataMode::Data1);
     }
 
     std::array<Byte, 3> readMainMode()
@@ -764,36 +768,24 @@ public:
         return {main[0], main[1], main[2]};
     }
 
-    int setMainSideband(Sideband sideband)
+    int setMainSideband(Sideband sideband, DataMode dataMode, std::optional<int> preset)
     {
-        auto main = readMainMode();
-        const auto target = static_cast<Byte>(sideband);
-        if (main[0] != target || main[1] != 0)
+        const auto current = readMainMode();
+        const std::array target{static_cast<Byte>(sideband), static_cast<Byte>(dataMode),
+                                static_cast<Byte>(preset.value_or(current[2]))};
+        if (current != target)
         {
             if (transmitting())
             {
                 throw std::runtime_error("Der IC-7610 sendet.");
             }
-            exchangeCiv(std::array<Byte, 5>{0x26, 0x00, target, 0x00, main[2]}, true, 1, 160ms, false);
-            main = readMainMode();
-            if (main[0] != target || main[1] != 0)
+            exchangeCiv(std::array<Byte, 5>{0x26, 0x00, target[0], target[1], target[2]}, true, 1, 160ms, false);
+            if (readMainMode() != target)
             {
-                throw std::runtime_error("IC-7610 bestätigt das MAIN-Seitenband nicht.");
+                throw std::runtime_error("IC-7610 bestätigt die MAIN-Betriebsart oder den Filter nicht.");
             }
         }
-        return main[2];
-    }
-
-    std::optional<int> mainUsbFilterPreset()
-    {
-        const auto [mode, data, preset] = readMainMode();
-        return mode == static_cast<Byte>(Sideband::Usb) && data == 0 ? std::optional<int>(preset) : std::nullopt;
-    }
-
-    void setMainUsbFilterPreset(int preset)
-    {
-        exchangeCiv(std::array<Byte, 5>{0x26, 0x00, 0x01, 0x00, static_cast<Byte>(preset)},
-                    true, 1, 160ms, false);
+        return target[2];
     }
 
     int mainIfFilterWidthCode()
@@ -1187,11 +1179,12 @@ void LanRadio::service()
 
 bool LanRadio::txAudioReady() const { return m_impl->radio.txAudioReady(); }
 bool LanRadio::transmitting() { return m_impl->radio.transmitting(); }
-bool LanRadio::voiceTxMode(std::optional<Sideband> expectedSideband) { return m_impl->radio.voiceTxMode(expectedSideband); }
-bool LanRadio::digitalTxMode() { return m_impl->radio.digitalTxMode(); }
-int LanRadio::setMainSideband(Sideband sideband) { return m_impl->radio.setMainSideband(sideband); }
-std::optional<int> LanRadio::mainUsbFilterPreset() { return m_impl->radio.mainUsbFilterPreset(); }
-void LanRadio::setMainUsbFilterPreset(int preset) { m_impl->radio.setMainUsbFilterPreset(preset); }
+bool LanRadio::voiceTxMode() { return m_impl->radio.voiceTxMode(); }
+bool LanRadio::digitalTxMode(Sideband sideband) { return m_impl->radio.digitalTxMode(sideband); }
+int LanRadio::setMainSideband(Sideband sideband, DataMode dataMode, std::optional<int> preset)
+{
+    return m_impl->radio.setMainSideband(sideband, dataMode, preset);
+}
 int LanRadio::mainIfFilterWidthCode() { return m_impl->radio.mainIfFilterWidthCode(); }
 void LanRadio::setMainIfFilterWidthCode(int widthCode) { m_impl->radio.setMainIfFilterWidthCode(widthCode); }
 std::array<int, 2> LanRadio::mainTwinPbt() { return m_impl->radio.mainTwinPbt(); }

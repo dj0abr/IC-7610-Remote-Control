@@ -30,6 +30,7 @@ class MainControl : public QObject
 
 public:
     enum RadioSetting { RfPower, Compressor, Preamp, RadioSettingCount };
+    enum class ReceiveMode { Voice, Data, Ft };
 
     explicit MainControl(QObject* parent = nullptr);
     // These methods only update input under the mutex and can run in the backend thread.
@@ -51,14 +52,13 @@ public slots:
     void stop();
     void tune(qint64 lowHz, qint64 highHz, quint64 revision);
     void setRadioSetting(quint64 session, int index, int value);
-    void setVoiceSideband(quint64 session, bool usb);
-    void setFtRadioSettings(quint64 session, bool active);
+    void setReceiveMode(quint64 session, icom::Sideband sideband, ReceiveMode mode);
     void bandChanged(quint64 session);
 
 signals:
     void frequencyChanged(quint64 session, quint64 revision, qint64 hz);
     void statusChanged(quint64 session, quint64 revision, const QString& text);
-    void sidebandChanged(quint64 session, bool usb, const QString& error);
+    void sidebandChanged(quint64 session, bool usb, bool data, const QString& error);
     void radioSettingChanged(quint64 session, int index, int value, const QString& text);
     void rxMeterChanged(quint64 session, int level);
     void txMetersChanged(quint64 session, int power, int swr);
@@ -87,7 +87,6 @@ private:
     };
 
     void updateRadioSettings(qint64 now);
-    int applyDigitalCompressor(bool active);
     void applyFtUsbFilter();
     void applyMainMode();
     void updateMainMode(qint64 now);
@@ -154,8 +153,7 @@ private:
     std::unique_ptr<icom::LanRadio> m_radio;
     std::optional<TuneRequest> m_requested;
     std::array<SettingState, RadioSettingCount> m_radioSettings{};
-    bool m_ftRadioSettingsActive = false;
-    std::optional<int> m_compressorBeforeDigital;
+    ReceiveMode m_receiveMode = ReceiveMode::Voice;
     struct UsbFilter
     {
         int preset;
@@ -163,7 +161,7 @@ private:
         std::array<int, 2> twinPbt;
     };
     std::optional<UsbFilter> m_usbFilterBeforeFt;
-    std::optional<icom::Sideband> m_voiceSideband;
+    std::optional<icom::Sideband> m_sideband;
     bool m_mainModePending = false;
     qint64 m_nextMainModeRead = 0;
     std::optional<qint64> m_micGainDue;

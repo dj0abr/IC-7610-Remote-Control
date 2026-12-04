@@ -463,11 +463,12 @@ public:
         connect(m_mainControl, &MainControl::frequencyChanged, this, &Backend::updateMainFrequency);
         connect(m_mainControl, &MainControl::statusChanged, this, &Backend::updateMainStatus);
         connect(m_mainControl, &MainControl::sidebandChanged, this,
-                [this](quint64 session, bool usb, const QString& error) {
+                [this](quint64 session, bool usb, bool data, const QString& error) {
             if (m_gui && session == m_mainSession)
             {
                 send({{QStringLiteral("type"), QStringLiteral("main-sideband")},
                       {QStringLiteral("mode"), usb ? QStringLiteral("USB") : QStringLiteral("LSB")},
+                      {QStringLiteral("data"), data},
                       {QStringLiteral("text"), error}});
             }
         });
@@ -722,7 +723,7 @@ private:
             }
             m_desired = band;
             m_sideband = parseSideband(m_settings.value(sidebandKey(band)).toString(), m_defaultSideband);
-            setRadioSideband();
+            setRadioMode();
             send({{QStringLiteral("type"), QStringLiteral("sideband")},
                   {QStringLiteral("band"), band->id},
                   {QStringLiteral("mode"), sidebandMode(m_sideband)}});
@@ -865,13 +866,25 @@ private:
                 updateDemodulator();
             }
         }
-        setRadioSideband();
+        setRadioMode();
     }
 
-    void setRadioSideband()
+    void setRadioMode()
     {
-        QMetaObject::invokeMethod(m_mainControl, "setVoiceSideband", Qt::QueuedConnection,
-                                  Q_ARG(quint64, m_mainSession), Q_ARG(bool, m_sideband == Sideband::Usb));
+        using ReceiveMode = MainControl::ReceiveMode;
+        auto mode = ReceiveMode::Voice;
+        if (m_ftMode)
+        {
+            mode = ReceiveMode::Ft;
+        }
+        else if (m_rtty || m_sstv)
+        {
+            mode = ReceiveMode::Data;
+        }
+        const auto sideband = m_sideband == Sideband::Usb ? icom::Sideband::Usb : icom::Sideband::Lsb;
+        QMetaObject::invokeMethod(m_mainControl, [control = m_mainControl, session = m_mainSession, sideband, mode] {
+            control->setReceiveMode(session, sideband, mode);
+        }, Qt::QueuedConnection);
     }
 
     int detectedNotchHz() const
@@ -1080,12 +1093,6 @@ private:
         m_demodulator.setNotch(m_ftMode ? NotchMode::Off : m_notchMode, m_notchHz);
     }
 
-    void setRadioSettingsForFt()
-    {
-        QMetaObject::invokeMethod(m_mainControl, "setFtRadioSettings", Qt::QueuedConnection,
-                                  Q_ARG(quint64, m_mainSession), Q_ARG(bool, m_ftMode.has_value()));
-    }
-
     void ftReply(const QJsonObject& request, bool ok, const QString& text = {})
     {
         send({{QStringLiteral("type"), QStringLiteral("ft-reply")},
@@ -1120,6 +1127,7 @@ private:
                 setSstvMode(QStringLiteral("off"));
             }
             setFtMode(mode);
+            setRadioMode();
         }
         sendFtState();
         ftReply(request, true);
@@ -1161,7 +1169,6 @@ private:
         if (bypassChanged)
         {
             setVoiceEffectsForFt();
-            setRadioSettingsForFt();
             sendRxFilter();
         }
         if (mode)
@@ -1202,7 +1209,7 @@ private:
         {
             return;
         }
-        if (streamTxBusy())
+        if (streamTxBusy() || (enabled.toBool() && (m_rxPaused || m_clientPttId || m_ftRadio)))
         {
             sendRttyState();
             return;
@@ -1229,6 +1236,7 @@ private:
         }
         if (wasEnabled != bool(m_rtty))
         {
+            setRadioMode();
             updateDemodulator(bool(m_rtty));
         }
         sendRttyState();
@@ -1417,6 +1425,7 @@ private:
             sendRttyState();
         }
         setSstvMode(mode);
+        setRadioMode();
     }
 
     void setSstvMode(const QString& mode)
@@ -2251,13 +2260,9 @@ private:
         QMetaObject::invokeMethod(m_mainControl, "start", Qt::QueuedConnection,
                                   Q_ARG(QString, m_radioAddress),
                                   Q_ARG(quint64, m_mainSession));
-        if (m_desired)
+        if (m_desired || m_ftMode || m_rtty || m_sstv)
         {
-            setRadioSideband();
-        }
-        if (m_ftMode)
-        {
-            setRadioSettingsForFt();
+            setRadioMode();
         }
     }
 
@@ -2277,8 +2282,8 @@ private:
             if (action == QStringLiteral("start"))
             {
                 const auto mode = request.value(QStringLiteral("mode")).toString(QStringLiteral("hold"));
-                if (!m_txReady || m_rxPaused || m_clientPttId || m_ftRadio || streamTxBusy() ||
-                    m_ftState != ft8multi::State::Receiving || m_ftAuto != ft8multi::AutoMode::Off)
+                if (!m_txReady || m_rxPaused || m_clientPttId || m_ftMode || m_rtty || m_sstv ||
+                    m_ftRadio || streamTxBusy())
                 {
                     return;
                 }
