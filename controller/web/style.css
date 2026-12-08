@@ -631,6 +631,8 @@ button.ft-decode-line:disabled { opacity: 1; }
   min-width: 0;
 }
 .ft-qso label, #ft8-tx-form label { display: grid; gap: 3px; color: var(--muted); }
+.ft-qso .ft-reply-offset { display: flex; align-items: center; gap: 5px; min-height: 26px; }
+.ft-reply-offset input { margin: 0; }
 .ft-qso label[hidden] { display: none; }
 .ft-setting-hint { margin: 0; color: var(--muted); font-size: 11px; }
 .ft-qso input:not([type="checkbox"]), #ft8-tx-form input, .ft8-panel select {

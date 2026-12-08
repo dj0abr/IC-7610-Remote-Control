@@ -39,6 +39,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   const frequencySelect = $('ft8-frequency');
   const callInput = $('ft-own-call'), gridInput = $('ft-own-grid');
   const offsetInput = $('ft8-audio-hz'), levelInput = $('ft8-level');
+  const replyOffsetInput = $('ft-reply-on-rx');
   const parallelInput = $('ft-parallel-qsos'), parallelSetting = $('ft-parallel-qsos-setting');
   const parallelHint = $('ft-parallel-hint');
   const maxParallelQsos = Number(parallelInput.max);
@@ -126,6 +127,9 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   function canUseControls() {
     return active && radio.connected && state.available;
   }
+  function supportsParallelRxOffsets() {
+    return state.reply_on_rx_frequency_parallel === true;
+  }
   function requestTransmission(op, values) {
     if (!canUseControls() || !state.configured || settingsDirty || pending('ft_mode') || pending('ft_frequency')) {
       renderView();
@@ -149,9 +153,13 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
       return;
     }
     settingsSubmitted = true;
-    const values = {callsign, locator, tx_hz: offsetInput.valueAsNumber, tx_level: levelInput.valueAsNumber};
-    if (active && parallelInput.valueAsNumber !== state.max_parallel_qsos) {
-      values.max_parallel_qsos = parallelInput.valueAsNumber;
+    const values = {callsign, locator, tx_hz: offsetInput.valueAsNumber, tx_level: levelInput.valueAsNumber,
+      reply_on_rx_frequency: replyOffsetInput.checked};
+    const parallelCount = parallelInput.valueAsNumber;
+    if (active && (supportsParallelRxOffsets() || state.reply_on_rx_frequency !== true) &&
+        parallelCount !== state.max_parallel_qsos &&
+        Number.isInteger(parallelCount) && parallelCount >= 1 && parallelCount <= Number(parallelInput.max)) {
+      values.max_parallel_qsos = parallelCount;
     }
     request('ft_config', values, settingsRevision);
   }
@@ -410,19 +418,21 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     for (const input of stationInputs) {
       input.disabled = !radio.connected || !state.available;
     }
-    parallelSetting.hidden = !active;
+    const singleRxQso = !supportsParallelRxOffsets() && (replyOffsetInput.checked || state.reply_on_rx_frequency === true);
+    parallelSetting.hidden = !active || singleRxQso;
     parallelHint.hidden = !active || !parallelHint.textContent;
-    parallelInput.disabled = !control || changingMode;
-    const replyDisabled = !control || changingFrequency || pending('ft_start_qso');
+    parallelInput.disabled = !control || changingMode || parallelSetting.hidden;
+    replyOffsetInput.disabled = !control || changingMode;
+    const replyDisabled = !control || settingsDirty || changingFrequency || pending('ft_start_qso');
     for (const log of [ft8Log, ftOwnLog]) {
       for (const line of log.lines) {
         if (line.tagName === 'BUTTON') line.disabled = replyDisabled;
       }
     }
-    const parallel = state.max_parallel_qsos > 1 && state.active_qsos?.length;
-    const contacts = parallel ? state.active_qsos : [state];
+    const showContactOffsets = (state.max_parallel_qsos > 1 || state.reply_on_rx_frequency) && state.active_qsos?.length;
+    const contacts = showContactOffsets ? state.active_qsos : [state];
     const qso = contacts.map(contact => [contact.peer,
-      parallel ? `${contact.tx_hz} Hz` : '',
+      showContactOffsets ? `${contact.tx_hz} Hz` : '',
       translate(stateLabels[contact.state]),
       contact.retries ? translate('Wiederholungen {count}', {count: contact.retries}) : ''
     ].filter(Boolean).join(' · ')).join(' | ');
@@ -439,6 +449,18 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
   }
 
   function updateParallelLimit() {
+    if (supportsParallelRxOffsets() && (replyOffsetInput.checked || state.reply_on_rx_frequency === true)) {
+      parallelInput.max = maxParallelQsos;
+      parallelHint.textContent = replyOffsetInput.checked
+        ? translate('Jedes QSO verwendet seinen RX-Offset. Parallele Signale brauchen mindestens {spacing} Hz Abstand.',
+          {spacing: state.parallel_qso_spacing_hz})
+        : '';
+      return;
+    }
+    if (replyOffsetInput.checked) {
+      parallelHint.textContent = translate('Die installierte Bibliothek unterstützt auf RX-Offsets ein QSO gleichzeitig.');
+      return;
+    }
     if (state.tx_offsets_hz?.length) {
       parallelInput.max = maxParallelQsos;
       const matchesSaved = offsetInput.valueAsNumber === state.tx_hz &&
@@ -466,6 +488,7 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     gridInput.value = state.locator || preferences.ftOwnGrid || '';
     offsetInput.value = saved ? state.tx_hz : Math.max(200, Math.min(Number(offsetInput.max), Number(preferences.ftAudioHz) || 1500));
     levelInput.value = saved ? state.tx_level : preferences.ftTxLevel ?? 25;
+    replyOffsetInput.checked = state.reply_on_rx_frequency === true;
     parallelInput.value = state.max_parallel_qsos ?? 1;
     updateParallelLimit();
     for (const input of settingsInputs) input.setCustomValidity('');
