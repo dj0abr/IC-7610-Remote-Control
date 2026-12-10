@@ -169,6 +169,7 @@ const english = {
   'FT-Automatik wurde zurückgesetzt.': 'FT auto mode was reset.',
   'CQ rufen': 'Call CQ',
   'CQ und Direktanrufe beantworten': 'Answer CQ and directed calls',
+  'CQ und Direktanrufe >=0dB beantworten': 'Answer CQ and directed calls at 0 dB or better',
   'UTC-Slot für CQ': 'UTC slot for CQ',
   'Automatisch': 'Auto',
   'Abbrechen': 'Abort',

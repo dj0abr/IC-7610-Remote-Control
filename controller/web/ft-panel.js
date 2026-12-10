@@ -409,7 +409,9 @@ export function createFtPanel({send, preferences, savePreferences, onViewState})
     if (auto.value !== selectedAuto) auto.value = selectedAuto;
     auto.disabled = !control || changingMode || changingFrequency || !!autoRequest;
     for (const option of auto.options) {
-      option.disabled = option.value !== 'off' && option.value !== selectedAuto && (!state.configured || settingsDirty);
+      if (option.value === 'answer-cq-min-0db') option.hidden = state.answer_cq_min_0db !== true;
+      option.disabled = option.hidden || (option.value !== 'off' && option.value !== selectedAuto &&
+        (!state.configured || settingsDirty));
     }
     paritySelect.disabled = freeText.disabled = !control;
     $('ft-cq').disabled = !control || changingFrequency || pending('ft_cq');

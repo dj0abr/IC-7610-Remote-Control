@@ -51,7 +51,7 @@ cd "$HOME/kmcontrol"
 
 The scripts install their dependencies using `apt`. The controller also supports `dnf`, `pacman`, and `zypper` on distributions whose package repositories provide the required [build dependencies](controller/README.md#backend-und-webgui). On other Linux systems, the installer uses the existing toolchain and libraries. It uses `sudo` when needed for system-wide installation.
 
-The controller installers look for a local libft8multi source tree at `../libft8multi` and `../../ft8/libft8multi` relative to the project directory. If neither exists, they download the pinned libft8multi 0.3.5 commit from GitHub and build it locally. Set `LIBFT8MULTI_SOURCE_DIR` to use a different source tree or `LIBFT8MULTI_ROOT` to use an existing libft8multi installation at version 0.3.3 or later. Version 0.3.5 adds wrapping of parallel TX offsets to 300 Hz. [libft8multi on GitHub](https://github.com/dj0abr/libft8multi)
+The controller installers look for a local libft8multi source tree at `../libft8multi` and `../../ft8/libft8multi` relative to the project directory. If neither exists, they download the pinned libft8multi 0.3.6 commit from GitHub and build it locally. Set `LIBFT8MULTI_SOURCE_DIR` to use a different source tree or `LIBFT8MULTI_ROOT` to use an existing libft8multi installation at version 0.3.3 or later. Version 0.3.5 adds wrapping of parallel TX offsets to 300 Hz. Version 0.3.6 adds automatic CQ and directed-call replies at 0 dB or better. [libft8multi on GitHub](https://github.com/dj0abr/libft8multi)
 
 The bridge installers download the FTDI driver directly from FTDI when needed. You can also set `KMCONTROL_FTDI_ARCHIVE` to point to an existing ARMv8 driver archive.
 

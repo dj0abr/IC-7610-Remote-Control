@@ -70,6 +70,11 @@ constexpr int ftParallelWrapOffset = ft8multi::parallel_tx_wrap_hz;
 #else
 constexpr int ftParallelWrapOffset = 0;
 #endif
+#ifdef KMCONTROL_FT_ANSWER_MIN_0DB
+constexpr bool ftAnswerMin0DbSupported = true;
+#else
+constexpr bool ftAnswerMin0DbSupported = false;
+#endif
 constexpr int maxQrzKeyBytes = 256;
 constexpr auto adifCheckInterval = std::chrono::hours(1);
 constexpr auto adifRetryInterval = std::chrono::minutes(1);
@@ -201,6 +206,9 @@ QString ftAutoName(ft8multi::AutoMode automatic)
     {
     case ft8multi::AutoMode::CallCQ: return QStringLiteral("call-cq");
     case ft8multi::AutoMode::AnswerCQ: return QStringLiteral("answer-cq");
+#ifdef KMCONTROL_FT_ANSWER_MIN_0DB
+    case ft8multi::AutoMode::AnswerCQMin0Db: return QStringLiteral("answer-cq-min-0db");
+#endif
     case ft8multi::AutoMode::Off: return QStringLiteral("off");
     }
     return {};
@@ -1106,6 +1114,7 @@ private:
               {QStringLiteral("busy"), m_ftState != ft8multi::State::Receiving || !m_ftActiveQsos.empty() || m_ftRadio.has_value()},
               {QStringLiteral("state"), ftStateName(m_ftState)},
               {QStringLiteral("auto"), ftAutoName(m_ftAuto)},
+              {QStringLiteral("answer_cq_min_0db"), ftAnswerMin0DbSupported},
               {QStringLiteral("peer"), m_ftPeer},
               {QStringLiteral("retries"), static_cast<int>(m_ftRetries)},
               {QStringLiteral("callsign"), QString::fromStdString(m_ftConfig.callsign)},
@@ -1848,7 +1857,8 @@ private:
             {
                 command.automatic = ft8multi::AutoMode::CallCQ;
             }
-            else if (automatic == QStringLiteral("answer-cq"))
+            else if (automatic == QStringLiteral("answer-cq") ||
+                     (ftAnswerMin0DbSupported && automatic == QStringLiteral("answer-cq-min-0db")))
             {
                 if (m_ftConfig.reply_on_rx_frequency && ftMaxTxOffsetForBand(*m_ftMode) < ftMinReplyDecodeMax)
                 {
@@ -1856,6 +1866,12 @@ private:
                     return;
                 }
                 command.automatic = ft8multi::AutoMode::AnswerCQ;
+#ifdef KMCONTROL_FT_ANSWER_MIN_0DB
+                if (automatic == QStringLiteral("answer-cq-min-0db"))
+                {
+                    command.automatic = ft8multi::AutoMode::AnswerCQMin0Db;
+                }
+#endif
             }
             else if (!disableAuto)
             {
