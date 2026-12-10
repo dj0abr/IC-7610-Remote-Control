@@ -57,7 +57,7 @@ public:
     void setSubPreamp(int level);
     void service();
     bool txAudioReady() const;
-    bool transmitting();
+    bool transmitting(int attempts = 1);
     bool voiceTxMode();
     bool digitalTxMode(Sideband sideband);
     int setMainSideband(Sideband sideband, DataMode dataMode, std::optional<int> preset = std::nullopt);

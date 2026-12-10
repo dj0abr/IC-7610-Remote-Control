@@ -728,9 +728,9 @@ public:
         return audio_.ready;
     }
 
-    bool transmitting()
+    bool transmitting(int attempts = 1)
     {
-        const auto bytes = exchangeCiv(std::array<Byte, 2>{0x1c, 0}, false, 1, 120ms);
+        const auto bytes = exchangeCiv(std::array<Byte, 2>{0x1c, 0}, false, attempts, 120ms);
         if (bytes.size() != 1 || bytes[0] > 1)
         {
             throw std::runtime_error("Ungültiger TX-Status vom IC-7610.");
@@ -1178,7 +1178,7 @@ void LanRadio::service()
 }
 
 bool LanRadio::txAudioReady() const { return m_impl->radio.txAudioReady(); }
-bool LanRadio::transmitting() { return m_impl->radio.transmitting(); }
+bool LanRadio::transmitting(int attempts) { return m_impl->radio.transmitting(attempts); }
 bool LanRadio::voiceTxMode() { return m_impl->radio.voiceTxMode(); }
 bool LanRadio::digitalTxMode(Sideband sideband) { return m_impl->radio.digitalTxMode(sideband); }
 int LanRadio::setMainSideband(Sideband sideband, DataMode dataMode, std::optional<int> preset)

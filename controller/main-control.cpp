@@ -17,6 +17,7 @@ namespace
 constexpr auto latchTimeout = 5min;
 constexpr auto streamLease = 1s;
 constexpr auto streamStartTimeout = 4s;
+constexpr int txStatusPollAttempts = 3;
 static_assert(kmcontrol::rtty::tx_sample_rate == icom::txAudioRate);
 using RadioStatus = ft8multi::RadioReport::Status;
 
@@ -1072,7 +1073,7 @@ void MainControl::updateRadio()
         }
         if (now >= m_nextPttRead || (!m_externalTx && (settingWritePending || m_requested)))
         {
-            m_externalTx = m_radio->transmitting();
+            m_externalTx = m_radio->transmitting(txStatusPollAttempts);
             m_nextPttRead = m_clock.elapsed() + 120;
             if (m_externalTx)
             {
@@ -1176,6 +1177,7 @@ void MainControl::updateRadio()
         }
         if (m_radio)
         {
+            qWarning("MAIN-LAN-Sitzung unterbrochen: %s", error.what());
             m_radio->releasePtt();
         }
         dropStreamTx(QString::fromUtf8(error.what()));
