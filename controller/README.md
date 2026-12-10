@@ -102,6 +102,8 @@ Mit **Auf RX-Offset antworten** sendest du nach einem Stationsklick oder bei ein
 
 Mit **Parallele QSOs** legst du für FT4 und FT8 getrennt fest, wie viele Stationen im selben TX-Slot bedient werden können. Der Standardwert ist jeweils 1, die Obergrenze ist 3. Für mehrere QSOs liegt der höchste Sendeoffset bei 2.830 Hz. Bei ausgeschalteter RX-Offset-Option belegen neue QSOs feste Offsets ab dem eingestellten Audiooffset, im Abstand von 250 Hz bei FT4 und 50 Hz bei FT8. Ab libft8multi 0.3.5 setzt sich die Folge bei 300 Hz fort, sobald ein geplanter Offset über 2.830 Hz läge. Bei 2.800 Hz ergeben sich für FT4 2.800, 300 und 550 Hz. Das GUI zeigt die geplanten festen TX-Offsets nach dem Speichern an. Eigene CQ-Rufe und Freitext verwenden den ersten festen Offset. Die Töne müssen außerdem in die am Funkgerät eingestellte Sende-TBW passen. Die Statuszeile zeigt die aktiven Stationen mit ihrem jeweiligen Offset. [IC-7610-Bedienungsanleitung zur Sende-TBW](https://www.icomeurope.com/wp-content/uploads/2026/01/IC-7610_GER_BM_8.pdf#page=54)
 
+In beiden automatischen Antwortmodi kann ein passender CQ- oder Direktanruf einen frei gewordenen QSO-Platz belegen, während andere QSOs noch laufen. Die Antwort verwendet deren gemeinsamen Sende-Slot.
+
 Neben der nächsten Aktion zählt **TX in …** bis zum eingeplanten Start. Solange der Decoder noch das Antwortfenster auswertet, zeigt **TX frühestens in …** den frühestmöglichen Start an.
 
 **Einmal senden** sendet bis zu 13 Zeichen FT-Freitext. Die Slotwahl daneben gilt für einen manuellen CQ-Ruf. **TX-Pegel** regelt die Tonamplitude und **Sendeleistung** die HF-Leistung. Das Backend resampelt das Audio für den 16-kHz-LAN-Kanal. `--ft-ptt-lead-ms` konfiguriert den PTT-Vorlauf. Der Standardwert ist 280 ms.
