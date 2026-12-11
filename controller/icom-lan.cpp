@@ -382,10 +382,16 @@ struct IgnorePacket
     }
 };
 
-class CivTimeout : public std::runtime_error
+class CivReplyError : public std::runtime_error
 {
 public:
     using std::runtime_error::runtime_error;
+};
+
+class CivTimeout : public CivReplyError
+{
+public:
+    using CivReplyError::CivReplyError;
 };
 
 struct CivReply
@@ -438,7 +444,7 @@ std::uint64_t decodeFrequency(std::span<const Byte> bytes)
 {
     if (bytes.size() != 5)
     {
-        throw std::runtime_error("Unerwartete Länge der CI-V-Frequenzantwort.");
+        throw CivReplyError("Unerwartete Länge der CI-V-Frequenzantwort.");
     }
     std::uint64_t hz = 0;
     for (auto it = bytes.rbegin(); it != bytes.rend(); ++it)
@@ -447,7 +453,7 @@ std::uint64_t decodeFrequency(std::span<const Byte> bytes)
         const auto high = *it >> 4;
         if (low > 9 || high > 9)
         {
-            throw std::runtime_error("Ungültige BCD-Frequenz in der CI-V-Antwort.");
+            throw CivReplyError("Ungültige BCD-Frequenz in der CI-V-Antwort.");
         }
         hz = hz * 100 + high * 10 + low;
     }
@@ -456,6 +462,26 @@ std::uint64_t decodeFrequency(std::span<const Byte> bytes)
 
 class Radio
 {
+    template <typename Decode>
+    auto readCiv(std::span<const Byte> command, int attempts, std::chrono::milliseconds timeout, Decode decode)
+    {
+        for (int attempt = 1;; ++attempt)
+        {
+            try
+            {
+                return decode(exchangeCiv(command, false, 1, timeout));
+            }
+            catch (const CivReplyError&)
+            {
+                // A missing or malformed reply can be retried. A rejection or lost session propagates immediately.
+                if (attempt >= attempts)
+                {
+                    throw;
+                }
+            }
+        }
+    }
+
 public:
     Radio(bool verbose, std::string_view address)
         : control_("Control", verbose), civ_("CI-V", verbose), audio_("Audio", verbose)
@@ -634,14 +660,14 @@ public:
         return decodeFrequency(query({0x03}));
     }
 
-    std::uint64_t mainFrequency()
+    std::uint64_t mainFrequency(std::chrono::milliseconds timeout = 900ms)
     {
-        return decodeFrequency(query({0x25, 0x00}));
+        return readCiv(std::array<Byte, 2>{0x25, 0x00}, 3, timeout, decodeFrequency);
     }
 
     std::uint64_t subFrequency()
     {
-        return decodeFrequency(exchangeCiv(std::array<Byte, 2>{0x25, 0x01}, false, 1, 120ms));
+        return readCiv(std::array<Byte, 2>{0x25, 0x01}, rxCivAttempts, 120ms, decodeFrequency);
     }
 
     std::uint64_t setMainFrequency(std::uint64_t hz)
@@ -661,14 +687,15 @@ public:
         return mainFrequency();
     }
 
-    int rfPower()
+    int rfPower(int attempts = 1)
     {
-        const auto bytes = exchangeCiv(std::array<Byte, 2>{0x14, 0x0a}, false, 1, 120ms);
-        if (const auto level = decodeCivLevel(bytes))
-        {
-            return *level;
-        }
-        throw std::runtime_error("Ungültiger RF-POWER-Wert vom IC-7610.");
+        return readCiv(std::array<Byte, 2>{0x14, 0x0a}, attempts, 120ms, [](const Packet& bytes) {
+            if (const auto level = decodeCivLevel(bytes))
+            {
+                return *level;
+            }
+            throw CivReplyError("Ungültiger RF-POWER-Wert vom IC-7610.");
+        });
     }
 
     std::optional<int> readMeter(std::span<const Byte> command, std::chrono::milliseconds timeout)
@@ -686,7 +713,7 @@ public:
         return std::nullopt;
     }
 
-    void setRfPower(int level)
+    void setRfPower(int level, int attempts = 1)
     {
         if (level < 0 || level > maxRfPowerLevel)
         {
@@ -694,18 +721,18 @@ public:
         }
         const auto high = static_cast<Byte>(level / 100);
         const auto low = static_cast<Byte>(((level / 10 % 10) << 4) | (level % 10));
-        exchangeCiv(std::array<Byte, 4>{0x14, 0x0a, high, low}, true, 1, 160ms, false);
+        exchangeCiv(std::array<Byte, 4>{0x14, 0x0a, high, low}, true, attempts, 160ms, false);
     }
 
     void zeroRfPowerOnBothReceivers()
     {
         const std::array<Byte, 2> selection{0x07, 0xd2};
-        const int original = readSwitch(selection, 1);
+        const int original = readSwitch(selection, 1, rxCivAttempts);
         const auto select = [&](int receiver) {
-            if (readSwitch(selection, 1) != receiver)
+            if (readSwitch(selection, 1, rxCivAttempts) != receiver)
             {
-                exchangeCiv(std::array<Byte, 2>{0x07, static_cast<Byte>(0xd0 + receiver)}, true, 1, 160ms, false);
-                if (readSwitch(selection, 1) != receiver)
+                exchangeCiv(std::array<Byte, 2>{0x07, static_cast<Byte>(0xd0 + receiver)}, true, rxCivAttempts, 160ms, false);
+                if (readSwitch(selection, 1, rxCivAttempts) != receiver)
                 {
                     throw std::runtime_error("MAIN/SUB-Auswahl wurde nicht bestätigt.");
                 }
@@ -717,10 +744,10 @@ public:
             for (const int receiver : {0, 1})
             {
                 select(receiver);
-                if (rfPower() != 0)
+                if (rfPower(rxCivAttempts) != 0)
                 {
-                    setRfPower(0);
-                    if (rfPower() != 0)
+                    setRfPower(0, rxCivAttempts);
+                    if (rfPower(rxCivAttempts) != 0)
                     {
                         throw std::runtime_error("RF POWER wurde nicht mit 0 % bestätigt.");
                     }
@@ -737,12 +764,12 @@ public:
 
     bool txInhibit()
     {
-        return readSwitch(std::array<Byte, 2>{0x16, 0x66}, 1) == 1;
+        return readSwitch(std::array<Byte, 2>{0x16, 0x66}, 1, rxCivAttempts) == 1;
     }
 
     void setTxInhibit(bool enabled)
     {
-        exchangeCiv(std::array<Byte, 3>{0x16, 0x66, static_cast<Byte>(enabled)}, true, 1, 160ms, false);
+        exchangeCiv(std::array<Byte, 3>{0x16, 0x66, static_cast<Byte>(enabled)}, true, rxCivAttempts, 160ms, false);
     }
 
     void setMicGain50Percent()
@@ -761,41 +788,44 @@ public:
         exchangeCiv(std::array<Byte, 3>{0x16, 0x44, static_cast<Byte>(enabled)}, true, 1, 160ms, false);
     }
 
-    int subPreamp()
+    int subPreamp(int attempts = 1)
     {
-        return readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x16, 0x02}, 2);
+        return readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x16, 0x02}, 2, attempts);
     }
 
-    void setSubPreamp(int level)
+    void setSubPreamp(int level, int attempts = 1)
     {
-        exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x02, static_cast<Byte>(level)}, true, 1, 160ms, false);
+        exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x02, static_cast<Byte>(level)}, true, attempts, 160ms, false);
     }
 
     int subAntenna()
     {
-        const auto reply = exchangeCiv(std::array<Byte, 3>{0x29, 0x01, 0x12}, false, 1, 120ms);
-        if (reply.size() != 2 || reply[0] > 1 || reply[1] > 1)
-        {
-            throw std::runtime_error("Ungültige SUB-Antennenauswahl vom IC-7610.");
-        }
-        // Keep both the ANT1/ANT2 selection and the RX-ANT flag.
-        return 2 * reply[0] + reply[1];
+        return readCiv(std::array<Byte, 3>{0x29, 0x01, 0x12}, rxCivAttempts, 120ms, [](const Packet& reply) {
+            if (reply.size() != 2 || reply[0] > 1 || reply[1] > 1)
+            {
+                throw CivReplyError("Ungültige SUB-Antennenauswahl vom IC-7610.");
+            }
+            // Keep both the ANT1/ANT2 selection and the RX-ANT flag.
+            return 2 * reply[0] + reply[1];
+        });
     }
 
     void setSubAntenna(int antenna)
     {
         exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x12, static_cast<Byte>(antenna / 2),
-                                       static_cast<Byte>(antenna % 2)}, true, 1, 160ms, false);
+                                       static_cast<Byte>(antenna % 2)}, true, rxCivAttempts, 160ms, false);
     }
 
     SubLevelSettings subLevelSettings()
     {
-        const auto gain = decodeCivLevel(exchangeCiv(std::array<Byte, 4>{0x29, 0x01, 0x14, 0x02}, false, 1, 120ms));
-        if (!gain)
-        {
-            throw std::runtime_error("Ungültiger SUB-RF-GAIN-Wert vom IC-7610.");
-        }
-        return {*gain, readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x1a, 0x04}, 0x13)};
+        const auto gain = readCiv(std::array<Byte, 4>{0x29, 0x01, 0x14, 0x02}, rxCivAttempts, 120ms, [](const Packet& reply) {
+            if (const auto value = decodeCivLevel(reply))
+            {
+                return *value;
+            }
+            throw CivReplyError("Ungültiger SUB-RF-GAIN-Wert vom IC-7610.");
+        });
+        return {gain, readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x1a, 0x04}, 0x13, rxCivAttempts)};
     }
 
     void setSubLevelSettings(const SubLevelSettings& desired)
@@ -805,28 +835,32 @@ public:
         {
             const auto high = static_cast<Byte>(desired.rfGain / 100);
             const auto low = static_cast<Byte>(((desired.rfGain / 10 % 10) << 4) | (desired.rfGain % 10));
-            exchangeCiv(std::array<Byte, 6>{0x29, 0x01, 0x14, 0x02, high, low}, true, 1, 160ms, false);
+            exchangeCiv(std::array<Byte, 6>{0x29, 0x01, 0x14, 0x02, high, low}, true, rxCivAttempts, 160ms, false);
         }
         if (current.agc != desired.agc)
         {
             exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x1a, 0x04, static_cast<Byte>(desired.agc)},
-                        true, 1, 160ms, false);
+                        true, rxCivAttempts, 160ms, false);
         }
     }
 
     SubRxSettings subRxSettings(int centerHz)
     {
-        const auto attenuator = exchangeCiv(std::array<Byte, 3>{0x29, 0x01, 0x11}, false, 1, 120ms);
-        const auto bcd = attenuator.size() == 1 ? attenuator.front() : 0xff;
-        const int db = (bcd >> 4) * 10 + (bcd & 0x0f);
-        if ((bcd & 0x0f) > 9 || db > 45 || db % 3 != 0)
-        {
-            throw std::runtime_error("Ungültiger SUB-ATT-Wert vom IC-7610.");
-        }
-        return {subPreamp(), db,
-                readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x16, 0x65}, 1) != 0,
-                // The IC-7610 has no DIGI-SEL on the 50 MHz band.
-                centerHz < 50'000'000 && readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x16, 0x4e}, 1) != 0};
+        const int db = readCiv(std::array<Byte, 3>{0x29, 0x01, 0x11}, rxCivAttempts, 120ms, [](const Packet& reply) {
+            const auto bcd = reply.size() == 1 ? reply.front() : 0xff;
+            const int db = (bcd >> 4) * 10 + (bcd & 0x0f);
+            if ((bcd & 0x0f) > 9 || db > 45 || db % 3 != 0)
+            {
+                throw CivReplyError("Ungültiger SUB-ATT-Wert vom IC-7610.");
+            }
+            return db;
+        });
+        const int preamp = subPreamp(rxCivAttempts);
+        const bool ipPlus = readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x16, 0x65}, 1, rxCivAttempts) != 0;
+        // The IC-7610 has no DIGI-SEL on the 50 MHz band.
+        const bool digiSel = centerHz < 50'000'000 &&
+            readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x16, 0x4e}, 1, rxCivAttempts) != 0;
+        return {preamp, db, ipPlus, digiSel};
     }
 
     void setSubRxSettings(int centerHz, const SubRxSettings& desired)
@@ -834,32 +868,32 @@ public:
         auto current = subRxSettings(centerHz);
         if (current.digiSel && !desired.digiSel)
         {
-            exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x4e, 0}, true, 1, 160ms, false);
+            exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x4e, 0}, true, rxCivAttempts, 160ms, false);
             current = subRxSettings(centerHz);
         }
         if (current.attenuatorDb != 0 && desired.attenuatorDb == 0)
         {
-            exchangeCiv(std::array<Byte, 4>{0x29, 0x01, 0x11, 0}, true, 1, 160ms, false);
+            exchangeCiv(std::array<Byte, 4>{0x29, 0x01, 0x11, 0}, true, rxCivAttempts, 160ms, false);
             current = subRxSettings(centerHz);
         }
         if (current.preamp != desired.preamp)
         {
-            setSubPreamp(desired.preamp);
+            setSubPreamp(desired.preamp, rxCivAttempts);
         }
         if (desired.attenuatorDb != 0 &&
             (current.attenuatorDb != desired.attenuatorDb || current.preamp != desired.preamp))
         {
             const auto bcd = static_cast<Byte>(((desired.attenuatorDb / 10) << 4) | (desired.attenuatorDb % 10));
-            exchangeCiv(std::array<Byte, 4>{0x29, 0x01, 0x11, bcd}, true, 1, 160ms, false);
+            exchangeCiv(std::array<Byte, 4>{0x29, 0x01, 0x11, bcd}, true, rxCivAttempts, 160ms, false);
         }
         if (current.ipPlus != desired.ipPlus)
         {
             exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x65, static_cast<Byte>(desired.ipPlus)},
-                        true, 1, 160ms, false);
+                        true, rxCivAttempts, 160ms, false);
         }
         if (!current.digiSel && desired.digiSel)
         {
-            exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x4e, 1}, true, 1, 160ms, false);
+            exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x4e, 1}, true, rxCivAttempts, 160ms, false);
         }
     }
 
@@ -875,12 +909,13 @@ public:
 
     bool transmitting(int attempts = 1)
     {
-        const auto bytes = exchangeCiv(std::array<Byte, 2>{0x1c, 0}, false, attempts, 120ms);
-        if (bytes.size() != 1 || bytes[0] > 1)
-        {
-            throw std::runtime_error("Ungültiger TX-Status vom IC-7610.");
-        }
-        return bytes[0] == 1;
+        return readCiv(std::array<Byte, 2>{0x1c, 0}, attempts, 120ms, [](const Packet& reply) {
+            if (reply.size() != 1 || reply[0] > 1)
+            {
+                throw CivReplyError("Ungültiger TX-Status vom IC-7610.");
+            }
+            return reply[0] == 1;
+        });
     }
 
     bool voiceTxMode()
@@ -1169,14 +1204,15 @@ private:
         civ_.sendTracked(std::move(p));
     }
 
-    int readSwitch(std::span<const Byte> command, Byte maximum)
+    int readSwitch(std::span<const Byte> command, Byte maximum, int attempts = 1)
     {
-        const auto reply = exchangeCiv(command, false, 1, 120ms);
-        if (reply.size() != 1 || reply[0] > maximum)
-        {
-            throw std::runtime_error("Ungültiger Schaltwert vom IC-7610.");
-        }
-        return reply[0];
+        return readCiv(command, attempts, 120ms, [maximum](const Packet& reply) {
+            if (reply.size() != 1 || reply[0] > maximum)
+            {
+                throw CivReplyError("Ungültiger Schaltwert vom IC-7610.");
+            }
+            return reply[0];
+        });
     }
 
     Packet query(std::initializer_list<Byte> command)
@@ -1318,6 +1354,18 @@ void LanRadio::setTxInhibit(bool enabled) { m_impl->radio.setTxInhibit(enabled);
 void LanRadio::setMicGain50Percent() { m_impl->radio.setMicGain50Percent(); }
 int LanRadio::compressor() { return m_impl->radio.compressor(); }
 void LanRadio::setCompressor(int enabled) { m_impl->radio.setCompressor(enabled); }
+std::optional<std::uint64_t> LanRadio::tryReadMainFrequency()
+{
+    try
+    {
+        return m_impl->radio.mainFrequency(120ms);
+    }
+    catch (const CivReplyError&)
+    {
+        return std::nullopt;
+    }
+}
+
 std::uint64_t LanRadio::subFrequency() { return m_impl->radio.subFrequency(); }
 int LanRadio::subAntenna() { return m_impl->radio.subAntenna(); }
 void LanRadio::setSubAntenna(int antenna) { m_impl->radio.setSubAntenna(antenna); }

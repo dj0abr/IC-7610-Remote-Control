@@ -272,6 +272,12 @@ private:
 
     void readBackend()
     {
+        // Let the browser catch up with bursts of measurement results.
+        m_backendReadPaused = m_outputBytes >= maxOutputQueue / 2;
+        if (m_backendReadPaused)
+        {
+            return;
+        }
         net::async_read_until(m_backend, net::dynamic_buffer(m_lines, maxBackendLine), '\n',
             beast::bind_front_handler(&BrowserSession::backendRead, shared_from_this()));
     }
@@ -385,6 +391,10 @@ private:
         {
             stop();
         }
+        if (m_backendReadPaused && !m_backendEnded && !m_stopped)
+        {
+            readBackend();
+        }
     }
 
     void stop()
@@ -409,6 +419,7 @@ private:
     std::deque<Message> m_outgoing;
     std::size_t m_commandBytes = 0;
     std::size_t m_outputBytes = 0;
+    bool m_backendReadPaused = false;
     bool m_backendEnded = false;
     bool m_stopped = false;
 };
@@ -428,7 +439,7 @@ constexpr Asset assets[] = {
     {"/i18n.js", ":/web/i18n.js", "text/javascript; charset=utf-8"},
     {"/plots.js", ":/web/plots.js", "text/javascript; charset=utf-8"},
     {"/rx-measurements.js", ":/web/rx-measurements.js", "text/javascript; charset=utf-8"},
-    {"/rx-generator.js", ":/web/rx-generator.js", "text/javascript; charset=utf-8"},
+    {"/rx-combs.js", ":/web/rx-combs.js", "text/javascript; charset=utf-8"},
     {"/rx-report.js", ":/web/rx-report.js", "text/javascript; charset=utf-8"},
     {"/jspdf-4.2.1.min.js", ":/web/jspdf-4.2.1.min.js", "text/javascript; charset=utf-8"},
     {"/jspdf-LICENSE.txt", ":/web/jspdf-LICENSE.txt", "text/plain; charset=utf-8"},

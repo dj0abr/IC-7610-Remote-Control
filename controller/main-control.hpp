@@ -57,14 +57,13 @@ public slots:
     void bandChanged(quint64 session);
     void setRxProtection(quint64 session, int id, bool enable);
     void prepareRxMeasurement(quint64 session, int id);
-    void configureRxMeasurement(quint64 session, int id, int step, int centerHz, int antenna,
-                                int preamp, int attenuatorDb, bool ipPlus, bool digiSel, bool fixedLevel);
+    void configureRxMeasurement(quint64 session, int id, int step, int centerHz, int antenna, int preamp);
     void finishRxMeasurement(quint64 session, int id);
 
 signals:
     void rxProtectionChanged(int id, bool locked, int antenna, const QString& error);
     void rxMeasurementPrepared(quint64 session, int id, int antenna, const QString& error);
-    void rxMeasurementConfigured(quint64 session, int id, int step, bool unsupported, bool levelConfirmed, const QString& error);
+    void rxMeasurementConfigured(quint64 session, int id, int step, bool unsupported, const QString& error);
     void rxMeasurementRestored(quint64 session, int id, const QString& error);
     void frequencyChanged(quint64 session, quint64 revision, qint64 hz);
     void statusChanged(quint64 session, quint64 revision, const QString& text);
@@ -72,7 +71,7 @@ signals:
     void radioSettingChanged(quint64 session, int index, int value, const QString& text);
     void rxMeterChanged(quint64 session, int level);
     void txMetersChanged(quint64 session, int power, int swr);
-    void txChanged(quint64 session, const QString& phase, bool ready, const QString& text);
+    void txChanged(quint64 session, const QString& phase, bool ready, const QString& text, const QString& cause);
     void streamTxChanged(quint64 session, quint32 id, bool sstv, bool sending, const QString& error);
     void sstvTxProgress(quint64 session, quint32 id, unsigned row);
     void digitalTxReported(quint64 session, quint64 token, const ft8multi::RadioReport& report);
@@ -157,7 +156,7 @@ private:
     bool processTx(Clock::time_point now, bool settingWritePending);
     void finishTx(const QString& text = {});
     void updateTxMeters(Clock::time_point now, std::chrono::milliseconds timeout = icom::txMeterTimeout);
-    void reportTx(const QString& phase, bool ready, const QString& text = {});
+    void reportTx(const QString& phase, bool ready, const QString& text = {}, const QString& cause = {});
 
     QTimer* m_timer;
     QString m_address;
@@ -170,11 +169,12 @@ private:
         int centerHz;
         int antenna;
         icom::SubRxSettings settings;
-        std::optional<icom::SubLevelSettings> level;
+        icom::SubLevelSettings level;
     };
     std::optional<RxOriginal> m_rxOriginal;
     int m_rxSeriesId = 0;
     bool m_rxRestorePending = false;
+    bool m_rxGuideLocked = false;
     std::array<SettingState, RadioSettingCount> m_radioSettings{};
     ReceiveMode m_receiveMode = ReceiveMode::Voice;
     struct UsbFilter

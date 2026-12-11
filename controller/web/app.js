@@ -8,7 +8,7 @@ import {createSstvPanel, sstvModes} from '/sstv-panel.js';
 import {language, locale, setLanguage, setMessage, translate} from '/i18n.js';
 
 const element = id => document.getElementById(id);
-const rxMeasurements = createRxMeasurements(send, renderTx);
+const rxMeasurements = createRxMeasurements(send, renderTx, () => activeBand);
 const bandSelect = element('band');
 const modeSelect = element('sideband');
 const volume = element('volume');
@@ -1021,6 +1021,7 @@ function control(message) {
       break;
     case 'tx':
       updateTx(message);
+      rxMeasurements.receiveRadioStatus(message.phase);
       break;
     case 'tx-meters':
       if (tx.phase === 'tx') {

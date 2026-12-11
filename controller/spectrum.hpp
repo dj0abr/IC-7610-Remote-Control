@@ -40,13 +40,14 @@ public:
     };
 
     bool ready() const;
-    QJsonObject measureRx(const QByteArray& samples, int centerHz, int sampleRate);
-    QJsonObject measureTone(const QByteArray& samples, int centerHz, int sampleRate, int generatorHz, bool image);
+    static int rxScanStepHz(int sampleRate);
+    static QJsonArray rxBandSections(int lowHz, int highHz);
+    QJsonObject measureRx(const QByteArray& samples, int centerHz, int sampleRate, int lowHz, int highHz);
     Frames render(const QByteArray& samples, const Band& band, int centerHz, int sampleRate,
                   qint64 mainHz, int zoomHalfSpanHz);
 
 private:
-    void transform(const char* samples, float meanI = 0, float meanQ = 0);
+    void transform(const char* samples);
     QJsonArray wideLevels(const Band& band, int centerHz, int sampleRate) const;
     QJsonArray zoomLevels(int offsetHz, int halfSpanHz, int sampleRate) const;
     float power(int bin) const;

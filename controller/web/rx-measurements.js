@@ -1,373 +1,197 @@
 import {locale, setMessage, translate} from '/i18n.js';
-import {createGeneratorPanel, experiments, linearityCurves} from '/rx-generator.js';
 
 export function number(value, digits = 1, unit = '') {
   return Number.isFinite(value)
     ? new Intl.NumberFormat(locale, {maximumFractionDigits: digits}).format(value) + (unit ? ' ' + unit : '')
-    : '—';
+    : '–';
 }
 
-export function settings(run) {
-  return [run.preamp ? String(run.preamp) : translate('Aus'), number(run.attenuator_db, 0, 'dB'),
-    translate(run.ip_plus ? 'Ein' : 'Aus')];
+export function span(low, high) {
+  return `${number(low / 1e6, 6)}–${number(high / 1e6, 6)} MHz`;
 }
 
-export function describeCarrier(correction) {
-  if (correction.status === 'removed') {
-    return translate('Abgezogener Träger bei {frequency} mit {level}.', {
-      frequency: number(correction.carrier_hz, 2, 'Hz'),
-      level: number(correction.carrier_dbfs, 1, 'dBFS'),
+export function preampName(level) {
+  return translate(['Aus', 'Stufe 1', 'Stufe 2'][level]);
+}
+
+export function idealGain(delta) {
+  if (!(delta > 0) || !Number.isFinite(delta)) return null;
+  return -10 * Math.log(-Math.expm1(-delta * Math.LN10 / 10)) / Math.LN10;
+}
+
+export function interpretation(delta) {
+  if (!Number.isFinite(delta)) return 'Kein auswertbares Messpaar.';
+  if (delta < 0) return 'Der Antennenpegel liegt unter der Referenz. Bitte Anschlüsse und Messbedingungen prüfen.';
+  if (delta < 3) return 'Das Empfängerrauschen spielt eine große Rolle.';
+  if (delta < 6) return 'Das Empfängerrauschen ist noch relevant.';
+  if (delta < 10) return 'Die Anlage ist bereits recht empfindlich.';
+  if (delta < 15) return 'Ein empfindlicherer Empfänger bringt kaum noch etwas.';
+  if (delta < 20) return 'Die Antenne bestimmt fast den gesamten Rauschpegel.';
+  return 'Das Empfängerrauschen ist praktisch bedeutungslos.';
+}
+
+function deltaFor(ref, ant, refNoise, antNoise) {
+  return ref?.phase === 'result' && ant?.phase === 'result' && !ref.clip_count && !ant.clip_count &&
+    Number.isFinite(refNoise) && Number.isFinite(antNoise) ? antNoise - refNoise : null;
+}
+
+export function pairStatus(pair) {
+  if (pair.ref?.clip_count || pair.ant?.clip_count) return 'I/Q-Pegel am Anschlag';
+  if (pair.ref?.phase === 'skipped' || pair.ant?.phase === 'skipped') return 'Stufe vom IC-7610 nicht bestätigt';
+  if (!pair.ref || !pair.ant) return 'Messpaar unvollständig';
+  if (!pair.matched) return 'Messfenster oder Einstellungen weichen ab';
+  if (pair.delta === null) return 'Rauschwert fehlt';
+  return '';
+}
+
+function recommend(pairs) {
+  // A candidate must cover every measured slice of this band or frequency window.
+  const slices = new Set(pairs.map(pair => pair.low));
+  const candidates = [0, 1, 2].flatMap(level => {
+    const values = pairs.filter(pair => pair.preamp === level && Number.isFinite(pair.delta));
+    if (values.length !== slices.size) return [];
+    return [{level, delta: Math.min(...values.map(pair => pair.delta))}];
+  });
+  const adequate = candidates.find(candidate => candidate.delta >= 10);
+  if (adequate) return adequate;
+  const best = candidates.reduce((choice, candidate) => !choice || candidate.delta > choice.delta ? candidate : choice, null);
+  return best;
+}
+
+export function recommendationText(recommendation) {
+  if (!recommendation) return translate('Keine Empfehlung');
+  const level = preampName(recommendation.level);
+  return recommendation.delta >= 10 ? level : translate('{level} (beste gemessene Stufe)', {level});
+}
+
+export function analyzeScan(scan) {
+  const steps = [...new Set([...scan.reference.keys(), ...scan.antenna.keys()])].sort((a, b) => a - b);
+  const pairs = steps.map(step => {
+    const ref = scan.reference.get(step);
+    const ant = scan.antenna.get(step);
+    const point = ref ?? ant;
+    const matched = !ref || !ant || ['low_hz', 'high_hz', 'center_hz', 'preamp', 'bin_hz'].every(key =>
+      ref.phase === 'skipped' || ant.phase === 'skipped' || ref[key] === ant[key]);
+    return {step, low: point.low_hz, high: point.high_hz, center: point.center_hz, preamp: point.preamp,
+      ref, ant, matched, delta: matched ? deltaFor(ref, ant, ref?.noise_density_dbfs_hz, ant?.noise_density_dbfs_hz) : null};
+  });
+
+  const scopes = new Map();
+  for (const pair of pairs) {
+    const windowKey = `window/${pair.low}`;
+    if (!scopes.has(windowKey)) scopes.set(windowKey, {low: pair.low, high: pair.high, pairs: []});
+    scopes.get(windowKey).pairs.push(pair);
+    for (const section of pair.ref?.bands ?? pair.ant?.bands ?? []) {
+      const opposite = pair.ant?.bands?.find(item => item.band === section.band && item.low_hz === section.low_hz);
+      if (!scopes.has(section.band)) {
+        scopes.set(section.band, {band: section.band, low: section.low_hz, high: section.high_hz, pairs: []});
+      }
+      const scope = scopes.get(section.band);
+      scope.high = Math.max(scope.high, section.high_hz);
+      scope.pairs.push({low: section.low_hz, preamp: pair.preamp,
+        delta: pair.matched ? deltaFor(pair.ref, pair.ant, section.noise_density_dbfs_hz, opposite?.noise_density_dbfs_hz) : null});
+    }
+  }
+  const bands = [...scopes.values()].filter(scope => scope.band);
+  const summaries = [...scopes.values()]
+    .filter(scope => scope.band || !bands.some(band => band.low === scope.low && band.high === scope.high))
+    .sort((a, b) => Number(Boolean(b.band)) - Number(Boolean(a.band)) || a.low - b.low)
+    .map(scope => {
+      const best = scan.referenceComplete && scan.antennaComplete ? recommend(scope.pairs) : null;
+      return {...scope, recommendation: best?.delta > 0 ? best : null, delta: best?.delta};
     });
+  return {pairs, summaries};
+}
+
+export function combNotes(comb) {
+  const notes = [];
+  if (Number.isFinite(comb.separation)) {
+    notes.push(translate('Doppellinien im Abstand von {offset}', {offset: number(comb.separation, 0, 'Hz')}));
   }
-  return translate(correction.status === 'unstable'
-    ? 'Bei {frequency} ließ sich kein stabiler Träger rekonstruieren.'
-    : 'Um {frequency} wurde kein ausreichend starker Träger gefunden.',
-  {frequency: number(correction.nominal_hz, 2, 'Hz')});
-}
-
-const darkPlot = {axis: '#7e97a9', text: '#c9dae6', points: '#5cd9eb9e', marker: '#f2bf75', i: '#5cd9eb', q: '#f2bf75'};
-export const paperPlot = {background: '#ffffff', axis: '#50616f', text: '#263846', points: '#006f8a9e',
-  marker: '#b04e0e', i: '#0083a2', q: '#be631d'};
-
-function plot(canvas, colors) {
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (colors.background) {
-    ctx.fillStyle = colors.background;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (comb.sections?.length > 1) {
+    notes.push(translate('{count} beobachtete Teilbereiche', {count: number(comb.sections.length, 0)}));
   }
-  ctx.strokeStyle = colors.axis;
-  ctx.fillStyle = colors.text;
-  ctx.font = '17px system-ui, sans-serif';
-  return ctx;
+  if (comb.clock) notes.push(translate('Abstand passt zum RX-Takt'));
+  return notes.join(' · ') || '–';
 }
 
-function line(ctx, x1, y1, x2, y2) {
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
-  ctx.stroke();
+export function combSummary(combs) {
+  if (!combs) return translate('Die Störkammerkennung ist für diesen Bericht nicht verfügbar.');
+  return translate('{lines} verschiedene Linien erkannt (50 Ω {ref}, Antenne {ant}). Davon {unmatched} ohne belastbare Kammzuordnung.', {
+    lines: number(combs.lines, 0), ref: number(combs.reference, 0), ant: number(combs.antenna, 0),
+    unmatched: number(combs.unmatched, 0),
+  });
 }
 
-export function drawCloud(canvas, run, colors = darkPlot) {
-  const ctx = plot(canvas, colors);
-  const x = canvas.width / 2;
-  const y = canvas.height / 2 - 7;
-  const radius = y - 25;
-  const scale = radius / (run.histogram_peak * 1.05);
-  line(ctx, x - radius - 7, y, x + radius + 7, y);
-  line(ctx, x, y - radius - 7, x, y + radius + 7);
-  ctx.textAlign = 'center';
-  ctx.fillText('Q [LSB]', x + 38, y - radius - 3);
-  ctx.fillText('I [LSB]', x + radius + 50, y + 6);
-  ctx.fillText(number(-run.histogram_peak, 0), x - radius, y + radius + 32);
-  ctx.fillText('0', x, y + radius + 32);
-  ctx.fillText(number(run.histogram_peak, 0), x + radius, y + radius + 32);
-  ctx.fillStyle = colors.points;
-  for (const [i, q] of run.points) {
-    ctx.beginPath();
-    ctx.arc(x + i * scale, y - q * scale, 2.4, 0, 2 * Math.PI);
-    ctx.fill();
+function compareSpurs(pair) {
+  const ascending = (a, b) => a.frequency_hz - b.frequency_hz;
+  const reference = [...(pair.ref?.spurs ?? [])].sort(ascending);
+  const antenna = [...(pair.ant?.spurs ?? [])].sort(ascending);
+  const comparable = pair.matched && pair.ref?.phase === 'result' && pair.ant?.phase === 'result' &&
+    !pair.ref.clip_count && !pair.ant.clip_count;
+  const antennaOnly = comparable ? 'Nur in der Antennenliste' : 'An der Antenne';
+  const rows = [];
+  let index = 0;
+  function antennaRow(ant) {
+    rows.push({ant, frequency: ant.frequency_hz, label: antennaOnly});
   }
-  ctx.strokeStyle = colors.marker;
-  const meanX = x + run.dc_i * scale;
-  const meanY = y - run.dc_q * scale;
-  line(ctx, meanX - 8, meanY, meanX + 8, meanY);
-  line(ctx, meanX, meanY - 8, meanX, meanY + 8);
-}
-
-export function drawHistogram(canvas, run, colors = darkPlot) {
-  const ctx = plot(canvas, colors);
-  const left = 68;
-  const right = canvas.width - 35;
-  const top = 33;
-  const bottom = canvas.height - 44;
-  const width = (right - left) / run.histogram_i.length;
-  const max = Math.max(1, ...run.histogram_i, ...run.histogram_q);
-  ctx.textAlign = 'center';
-  ctx.fillText(translate('Häufigkeit'), left + 10, top - 12);
-  ctx.fillText(number(-run.histogram_peak, 0), left, bottom + 24);
-  ctx.fillText('0', (left + right) / 2, bottom + 24);
-  ctx.fillText(number(run.histogram_peak, 0), right, bottom + 24);
-  ctx.textAlign = 'right';
-  ctx.fillText(number(max, 0), left - 6, top + 8);
-  line(ctx, left, top, left, bottom);
-  line(ctx, left, bottom, right, bottom);
-  for (const [counts, color, side] of [[run.histogram_i, colors.i, 0], [run.histogram_q, colors.q, 0.5]]) {
-    ctx.fillStyle = color;
-    counts.forEach((value, index) => {
-      const height = (bottom - top) * value / max;
-      ctx.fillRect(left + (index + side) * width, bottom - height, width * 0.44, height);
-    });
+  for (const ref of reference) {
+    let ant;
+    if (comparable) {
+      const tolerance = 0.6 * pair.ref.bin_hz;
+      while (index < antenna.length && antenna[index].frequency_hz < ref.frequency_hz - tolerance) {
+        antennaRow(antenna[index++]);
+      }
+      while (index + 1 < antenna.length && antenna[index].frequency_hz <= ref.frequency_hz + tolerance &&
+             Math.abs(antenna[index + 1].frequency_hz - ref.frequency_hz) < Math.abs(antenna[index].frequency_hz - ref.frequency_hz)) {
+        antennaRow(antenna[index++]);
+      }
+      if (index < antenna.length && Math.abs(antenna[index].frequency_hz - ref.frequency_hz) <= tolerance) {
+        ant = antenna[index++];
+      }
+    }
+    rows.push({ref, ant, frequency: ref.frequency_hz, label: ant ? 'In beiden Aufnahmen' : 'Am 50-Ω-Abschluss'});
   }
+  while (index < antenna.length) antennaRow(antenna[index++]);
+  return rows.sort((a, b) => a.frequency - b.frequency);
 }
 
-function row(values) {
-  const element = document.createElement('tr');
-  for (const value of values) {
-    element.insertCell().textContent = value;
-  }
-  return element;
+function portName(port) {
+  return port % 2 ? 'RX ANT IN' : `ANT ${Math.floor(port / 2) + 1}`;
 }
 
-export function createRxMeasurements(send, onProtectionChange) {
+export function createRxMeasurements(send, onProtectionChange, activeBand) {
   const field = name => document.getElementById('rx-measurements' + (name ? '-' + name : ''));
   const dialog = field();
+  const low = field('low');
+  const high = field('high');
   const start = field('start');
   const cancel = field('cancel');
-  const skip = field('skip');
-  const heading = field('stage');
-  const calibrationLevel = field('calibration-level');
   const close = field('close');
+  const open = field('open');
   const status = field('status');
   const progress = field('progress');
-  const frequency = field('frequency');
+  const meter = progress.querySelector('progress');
+  const pointSelect = field('point');
   const download = field('download');
-  const reportStatus = field('report-status');
-  const runs = new Map();
-  let selected = null;
-  let selectedFrequency = null;
-  let plannedFrequencies = [];
-  let started;
+  let scan;
+  let points = [];
   let reportUrl;
+  let combWorker;
   let revision = 0;
   let nextId = 0;
-  let pending = 0;
-  let pendingKind = '';
+  let pending;
   let timeout;
-  let cancelling = false;
   let connected = false;
+  let radioInRx = false;
   let locked = false;
-  let antenna = -1;
+  let port = -1;
   let stage = 'intro';
-  let measurement = null;
-  let baselineError = '';
-  let generatorJob = null;
-  let generatorJobs = [];
-  const generator = createGeneratorPanel(field, () => ({raw: [...runs.values()], jobs: generatorJobs}));
 
-  function showStatus(text = '', error = false) {
-    setMessage(status, text);
-    status.hidden = !text;
-    status.classList.toggle('setting-error', error);
-  }
-
-  function renderCorrection(run) {
-    const corrected = run.correction;
-    field('raw-title').hidden = !corrected;
-    field('correction').hidden = !corrected;
-    if (!corrected) return;
-
-    field('carrier').textContent = describeCarrier(corrected);
-    field('corrected-data').hidden = corrected.status !== 'removed';
-    if (corrected.status !== 'removed') return;
-
-    field('rms-before').textContent = number(run.result.rms_dbfs, 1, 'dBFS');
-    field('rms-after').textContent = number(corrected.rms_dbfs, 1, 'dBFS');
-    const drop = Number.isFinite(run.result.rms_dbfs) && Number.isFinite(corrected.rms_dbfs)
-      ? run.result.rms_dbfs - corrected.rms_dbfs : null;
-    field('rms-drop').textContent = number(drop, 1, 'dB');
-    drawCloud(field('corrected-cloud'), corrected);
-    drawHistogram(field('corrected-histogram'), corrected);
-  }
-
-  function renderDetails() {
-    const run = runs.get(selected);
-    field('detail').hidden = !run?.result;
-    if (!run?.result) return;
-
-    const data = run.result;
-    const [preamp, att, ipPlus] = settings(run);
-    field('detail-title').textContent = `P.AMP ${preamp} · ATT ${att} · IP+ ${ipPlus}`;
-    field('meta').textContent = translate('SUB {center} · {seconds} s · {span} kHz ausgewertet · FFT-Raster {bin} Hz', {
-      center: number(data.center_hz / 1e6, 6, 'MHz'),
-      seconds: number(data.sample_count / data.sample_rate, 1),
-      span: number(data.span_hz / 1000),
-      bin: number(data.bin_hz, 2),
-    });
-    for (const [name, value, digits, unit] of [
-      ['noise', data.noise_floor_dbfs, 1, 'dBFS'], ['rms', data.rms_dbfs, 1, 'dBFS'],
-      ['dci', data.dc_i, 3, 'LSB'], ['dcq', data.dc_q, 3, 'LSB'],
-      ['amplitude', data.amplitude_db, 3, 'dB'], ['phase', data.phase_deg, 3, '°'],
-    ]) {
-      field(name).textContent = number(value, digits, unit);
-    }
-    drawCloud(field('cloud'), data);
-    drawHistogram(field('histogram'), data);
-    field('spur-note').textContent = translate(data.spurs.length
-      ? 'Bis zu 12 stärkste Störlinien ab {margin} dB über dem lokalen Rauschboden.'
-      : 'Keine Störlinie ab {margin} dB über dem lokalen Rauschboden gefunden.', {margin: data.spur_margin_db});
-    field('spur-table').hidden = data.spurs.length === 0;
-    field('spurs').replaceChildren(...data.spurs.map(spur => row([
-      number(data.center_hz + spur.offset_hz, 0, 'Hz'), number(spur.offset_hz, 1, 'Hz'),
-      number(spur.dbfs, 1, 'dBFS'), number(spur.above_floor_db, 1, 'dB'),
-    ])));
-    renderCorrection(run);
-  }
-
-  function renderRuns() {
-    field('results').hidden = runs.size === 0;
-    const frequencies = [...new Set([...runs.values()].map(run => run.center_hz))];
-    selectedFrequency ??= frequencies[0] ?? null;
-    frequency.replaceChildren(...frequencies.map(hz => new Option(number(hz / 1e6, 6, 'MHz'), hz)));
-    frequency.value = selectedFrequency;
-    const visible = [...runs].filter(([, run]) => run.center_hz === selectedFrequency);
-    if (!visible.some(([step]) => step === selected)) {
-      selected = visible.find(([, run]) => run.result)?.[0] ?? null;
-    }
-    const focused = document.activeElement?.dataset.rxStep;
-    const rows = visible.map(([step, run]) => {
-      const item = row([...settings(run), number(run.result?.noise_floor_dbfs, 1, 'dBFS')]);
-      const cell = item.insertCell();
-      if (run.result) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'small-button';
-        button.dataset.rxStep = step;
-        button.textContent = translate('Anzeigen');
-        button.setAttribute('aria-pressed', String(step === selected));
-        button.addEventListener('click', () => {
-          selected = step;
-          renderRuns();
-          field('detail-title').scrollIntoView({block: 'nearest'});
-        });
-        cell.append(button);
-      } else {
-        cell.textContent = translate(run.skipped ? 'Vom Gerät nicht bestätigt' : '—');
-      }
-      item.toggleAttribute('data-selected', step === selected);
-      return item;
-    });
-    field('runs').replaceChildren(...rows);
-    if (focused !== undefined) {
-      field('runs').querySelector(`[data-rx-step="${focused}"]`)?.focus({preventScroll: true});
-    }
-    renderDetails();
-  }
-
-  function showReportStatus(text = '', error = false) {
-    setMessage(reportStatus, text);
-    reportStatus.classList.toggle('setting-error', error);
-    reportStatus.hidden = !text;
-  }
-
-  function resetReport() {
-    if (reportUrl) {
-      URL.revokeObjectURL(reportUrl);
-      reportUrl = undefined;
-    }
-    download.removeAttribute('href');
-    download.hidden = true;
-    showReportStatus();
-  }
-
-  async function prepareReport() {
-    const records = [...runs.values()];
-    if (!records.some(run => run.result || run.skipped)) return;
-    const job = ++revision;
-    const finished = new Date();
-    const frequencies = plannedFrequencies;
-    const startTime = started;
-    showReportStatus('PDF-Bericht wird erstellt …');
-    try {
-      const {buildRxReport} = await import('/rx-report.js');
-      const report = await buildRxReport({records, frequencies, started: startTime, finished, error: baselineError,
-        generatorJobs: [...generatorJobs]});
-      if (job === revision) {
-        if (reportUrl) URL.revokeObjectURL(reportUrl);
-        reportUrl = URL.createObjectURL(report);
-        download.href = reportUrl;
-        download.download = `kmcontrol-rx-${finished.toISOString().slice(0, 19).replaceAll(':', '-')}.pdf`;
-        download.hidden = false;
-        showReportStatus();
-      }
-    } catch (problem) {
-      console.error(problem);
-      if (job === revision) showReportStatus('PDF-Bericht konnte nicht erstellt werden.', true);
-    }
-  }
-
-  function renderGuide(focus = false) {
-    let title, prompt, details, confirm, skipLabel;
-    switch (stage) {
-      case 'intro':
-        title = 'Sendeschutz vorbereiten';
-        prompt = 'Lass den IC-7610 auf Empfang. Der Assistent schaltet TX Inhibit ein und prüft 0 % Sendeleistung auf MAIN und SUB.';
-        confirm = 'Empfang bereit · Sendeschutz prüfen';
-        break;
-      case 'load':
-        title = '50-Ω-Abschluss anschließen';
-        prompt = translate('Prüfe die Anzeige INH am IC-7610. Schließe dann den 50-Ω-Abschluss an {port} an.', {port: portName()});
-        details = 'Die Messreihe misst bei 1,8 · 3,5 · 7 · 14 · 28 · 50 MHz mit P.AMP, ATT (0/6 dB) und IP+. DIGI-SEL bleibt während der Messung aus.';
-        confirm = 'Abschluss angeschlossen · Messreihe starten';
-        break;
-      case 'generator-offer':
-        title = '50-Ω-Messreihe abgeschlossen';
-        prompt = 'Der Abschluss kann bis zum nächsten Schritt angeschlossen bleiben. Für die folgenden Messungen wird ein HF-Generator benötigt.';
-        confirm = 'Mit Generator fortfahren';
-        break;
-      case 'generator-connect':
-        title = 'Generator anschließen';
-        prompt = translate('Prüfe die Anzeige INH und schalte den HF-Ausgang des Generators aus. Ersetze den 50-Ω-Abschluss an {port} durch den Generator.', {port: portName()});
-        confirm = 'Generator angeschlossen · HF-Ausgang aus';
-        break;
-      case 'generator-measure': {
-        const test = experiments[measurement.mode];
-        title = translate(test.name);
-        if (measurement.mode === 'response') {
-          title += ' · DIGI-SEL ' + translate(measurement.digiSel ? 'Ein' : 'Aus');
-          details = 'Der Assistent stimmt SUB automatisch ab und stellt DIGI-SEL ein.';
-        } else if (measurement.mode === 'linearity' && measurement.fine) {
-          details = 'Feinmessung im Bereich der 1-dB-Kompression.';
-        }
-        prompt = translate('Prüfe INH und schalte den HF-Ausgang aus. Stelle {frequency} MHz und {level} dBm am Eingang {port} ein. Schalte dann den HF-Ausgang mit einem unmodulierten Träger ein.', {
-          frequency: test.frequency.toLocaleString(locale, {minimumFractionDigits: 3}),
-          level: number(measurement.mode === 'calibration' ? calibrationLevel.valueAsNumber : measurement.level, 1),
-          port: portName(),
-        });
-        confirm = 'Generator eingestellt · Messen';
-        skipLabel = 'Diesen Abschnitt überspringen';
-        break;
-      }
-      case 'cleanup':
-        title = 'Messaufbau entfernen';
-        prompt = 'Schalte den HF-Ausgang des Generators aus, falls er verwendet wurde. Entferne Generator oder 50-Ω-Abschluss und stelle den normalen Antennenanschluss wieder her.';
-        details = 'Der Assistent setzt TX Inhibit nach deiner Bestätigung auf den vorherigen Zustand zurück. RF POWER bleibt bei 0 %.';
-        confirm = 'Messaufbau entfernt · Sendeschutz zurücksetzen';
-        break;
-      case 'complete':
-        title = 'RX-Messassistent beendet';
-        prompt = [...runs.values()].some(run => run.result || run.skipped)
-          ? 'Die erfassten Ergebnisse stehen hier und im PDF-Bericht zur Verfügung.'
-          : 'Der Sendeschutz wurde zurückgesetzt.';
-        confirm = 'Neue RX-Messreihe vorbereiten';
-        break;
-    }
-    setMessage(heading, title);
-    setMessage(field('prompt'), prompt);
-    setMessage(field('description'), details ?? '');
-    field('description').hidden = !details;
-    setMessage(start, confirm ?? '');
-    start.hidden = Boolean(pending) || !confirm;
-    start.disabled = !connected || (stage === 'generator-measure' && measurement.mode === 'calibration' &&
-      !calibrationLevel.checkValidity());
-    field('calibration-label').hidden = stage !== 'generator-measure' || measurement.mode !== 'calibration';
-    calibrationLevel.disabled = Boolean(pending);
-    setMessage(skip, skipLabel ?? '');
-    skip.hidden = Boolean(pending) || !skipLabel;
-    skip.disabled = !connected;
-    setMessage(cancel, pendingKind === 'measure' ? 'Messung abbrechen' : 'Messreihe beenden');
-    cancel.hidden = pending ? pendingKind !== 'measure' : !locked || stage === 'cleanup';
-    cancel.disabled = cancelling;
-    close.hidden = Boolean(pending) || locked;
-    if (focus && dialog.open) {
-      heading.focus();
-      dialog.scrollTop = 0;
-    }
-  }
-
-  function portName() {
-    return antenna % 2 ? 'RX ANT IN' : `ANT ${Math.floor(antenna / 2) + 1}`;
+  function showMessage(node, text = '', error = false) {
+    setMessage(node, text);
+    node.hidden = !text;
+    node.classList.toggle('setting-error', error);
   }
 
   function go(next) {
@@ -375,196 +199,304 @@ export function createRxMeasurements(send, onProtectionChange) {
     renderGuide(true);
   }
 
-  function generatorStep(mode, level = experiments[mode].level, digiSel = false, fine = false) {
-    measurement = {mode, level, digiSel, fine};
-    go('generator-measure');
-  }
-
-  function nextFineLevel() {
-    const measured = new Set(generatorJobs.filter(job => job.mode === 'linearity' && !job.error).map(job => job.level));
-    const remaining = new Set();
-    for (const curve of linearityCurves(generatorJobs.filter(job => !job.error))) {
-      if (!curve.bracket) continue;
-      const [low, high] = curve.bracket;
-      for (let level = Math.floor(low) + 1; level < high; ++level) {
-        if (!measured.has(level)) remaining.add(level);
-      }
+  function renderGuide(focus = false) {
+    const guide = {
+      intro: ['Frequenzbereich wählen',
+        'Der IC-7610 misst zuerst am 50-Ω-Abschluss und danach an der Antenne. Bleibe bis zum Ende auf Empfang.',
+        'Sendeschutz prüfen',
+        'Die Schrittweite ergibt sich aus der nutzbaren I/Q-Bandbreite. Pro Messfenster werden die verfügbaren P.AMP-Stufen verglichen.'],
+      reference: ['50-Ω-Abschluss anschließen',
+        translate('Prüfe die Anzeige INH am IC-7610. Schließe dann den 50-Ω-Abschluss an {port} an.', {port: portName(port)}),
+        'Abschluss angeschlossen · Referenz messen',
+        'Lass Antennenauswahl und Empfangseinstellungen am Funkgerät während der Messreihe unverändert.'],
+      antenna: ['Antenne anschließen',
+        translate('Prüfe die Anzeige INH. Ersetze den 50-Ω-Abschluss an {port} durch die Stationsantenne.', {port: portName(port)}),
+        'Antenne angeschlossen · Antenne messen',
+        'Halte die Umgebung während beider Durchläufe möglichst unverändert.'],
+      cleanup: ['Normalen Antennenanschluss prüfen',
+        'Entferne gegebenenfalls den 50-Ω-Abschluss und stelle den normalen Antennenanschluss wieder her.',
+        'Antenne angeschlossen · Sendeschutz zurücksetzen',
+        'Der Assistent setzt TX Inhibit nach deiner Bestätigung auf den vorherigen Zustand zurück. RF POWER bleibt bei 0 %.'],
+      complete: ['RX-Messassistent beendet', 'Der Sendeschutz wurde zurückgesetzt.', 'Neue RX-Messreihe vorbereiten'],
+    };
+    const [title, prompt, action, detail] = guide[stage];
+    const heading = field('stage');
+    setMessage(heading, title);
+    setMessage(field('prompt'), prompt);
+    const waitingForRx = stage === 'cleanup' && !radioInRx;
+    showMessage(field('description'), waitingForRx
+      ? 'Warte auf bestätigten Empfang. Der Dialog kann geschlossen und später zum Zurücksetzen erneut geöffnet werden.'
+      : detail);
+    field('range').hidden = stage !== 'intro';
+    low.disabled = high.disabled = stage !== 'intro' || Boolean(pending);
+    setMessage(start, action);
+    start.hidden = Boolean(pending);
+    start.disabled = !connected || waitingForRx;
+    setMessage(cancel, pending?.source ? 'Messung abbrechen' : 'Messreihe beenden');
+    cancel.hidden = pending ? !pending.source : !locked || stage === 'cleanup';
+    cancel.disabled = Boolean(pending?.cancelling);
+    setMessage(close, locked ? 'Schließen · Sendeschutz bleibt aktiv' : 'Schließen');
+    close.hidden = Boolean(pending);
+    if (focus && dialog.open) {
+      heading.focus();
+      dialog.scrollTop = 0;
     }
-    return Math.min(...remaining);
   }
 
-  function nextGeneratorStep(skipSection) {
-    const {mode, level, digiSel, fine} = measurement;
-    if (mode === 'calibration') generatorStep('linearity');
-    else if (mode === 'linearity') {
-      if (!skipSection && !fine && level < -40) generatorStep('linearity', level + 5);
-      else {
-        const next = skipSection ? Infinity : nextFineLevel();
-        if (Number.isFinite(next)) generatorStep('linearity', next, false, true);
-        else generatorStep('response');
+  function appendRows(element, rows) {
+    element.replaceChildren(...rows.map(values => {
+      const row = document.createElement('tr');
+      for (const value of values) row.insertCell().textContent = value;
+      return row;
+    }));
+  }
+
+  function renderPoint() {
+    const pair = points.find(item => item.step === Number(pointSelect.value));
+    if (!pair || !field('details').open) return;
+    field('noise').textContent = translate('50 Ω {ref} · Antenne {ant} · Zunahme {delta} · {assessment}', {
+      ref: number(pair.ref?.noise_density_dbfs_hz, 1, 'dBFS/Hz'), ant: number(pair.ant?.noise_density_dbfs_hz, 1, 'dBFS/Hz'),
+      delta: number(pair.delta, 1, 'dB'), assessment: translate(pairStatus(pair) || interpretation(pair.delta)),
+    });
+    const spurs = compareSpurs(pair);
+    field('spur-note').textContent = translate('Linien ab 12 dB über dem lokalen Rauschboden. 50 Ω: {ref} · Antenne: {ant} · nur in der Antennenliste: {extra}.', {
+      ref: pair.ref?.spurs?.length ?? '–',
+      ant: pair.ant?.spurs?.length ?? '–',
+      extra: pair.matched && pair.ref?.spurs && pair.ant?.spurs && !pair.ref.clip_count && !pair.ant.clip_count
+        ? spurs.filter(line => !line.ref).length : '–',
+    });
+    appendRows(field('spurs'), spurs.map(line => [
+      number(line.frequency, 0, 'Hz'), number(line.ref?.dbfs), number(line.ant?.dbfs), translate(line.label),
+    ]));
+    field('spur-table').hidden = !spurs.length;
+  }
+
+  function renderResults() {
+    const {pairs, summaries} = scan ? analyzeScan(scan) : {pairs: [], summaries: []};
+    points = pairs;
+    field('results').hidden = !pairs.length;
+    const selected = pointSelect.value;
+    pointSelect.replaceChildren(...pairs.map(pair => new Option(
+      `${span(pair.low, pair.high)} · P.AMP ${preampName(pair.preamp)}`, pair.step)));
+    if (pairs.some(pair => String(pair.step) === selected)) pointSelect.value = selected;
+    appendRows(field('summary'), summaries.map(({band, low, high, recommendation, delta}) => [
+      [band, span(low, high)].filter(Boolean).join(' · '), recommendationText(recommendation),
+      number(delta, 1, 'dB'), number(idealGain(delta), 3, 'dB'), translate(interpretation(delta)),
+    ]));
+    const patterns = scan?.combs?.patterns ?? [];
+    field('comb-table').hidden = !patterns.length;
+    field('comb-status').textContent = combWorker
+      ? translate('Störkämme werden gesucht …')
+      : [scan?.combs && !patterns.length ? translate('Kein belastbarer Störkamm gefunden.') : '',
+        combSummary(scan?.combs)].filter(Boolean).join(' ');
+    appendRows(field('combs'), patterns.map(comb => [
+      number(comb.spacing, 0, 'Hz'), span(comb.low, comb.high),
+      `${number(comb.ref, 0)} / ${number(comb.ant, 0)}`, combNotes(comb),
+    ]));
+    renderPoint();
+  }
+
+  function analyzeCombs() {
+    combWorker?.terminate();
+    combWorker = undefined;
+    delete scan.combs;
+    let binHz = 0;
+    function frequencies(captures) {
+      const lines = [];
+      for (const capture of captures.values()) {
+        if (capture.phase !== 'result' || capture.clip_count) continue;
+        binHz = Math.max(binHz, capture.bin_hz || 0);
+        for (const line of capture.spurs ?? []) lines.push(line.frequency_hz);
       }
-    } else if (mode === 'response') {
-      if (!skipSection && !digiSel) generatorStep('response', level, true);
-      else generatorStep('image');
-    } else go('cleanup');
+      return lines;
+    }
+    const reference = frequencies(scan.reference);
+    const antenna = frequencies(scan.antenna);
+    if (!reference.length && !antenna.length) {
+      scan.combs = {patterns: [], lines: 0, reference: 0, antenna: 0, unmatched: 0};
+      renderResults();
+      prepareReport();
+      return;
+    }
+    function finish(combs) {
+      combWorker?.terminate();
+      combWorker = undefined;
+      scan.combs = combs;
+      renderResults();
+      prepareReport();
+    }
+    try {
+      const worker = new Worker('/rx-combs.js', {type: 'module'});
+      combWorker = worker;
+      worker.onmessage = event => {
+        if (combWorker === worker) finish(event.data);
+      };
+      worker.onerror = () => {
+        if (combWorker === worker) finish(undefined);
+      };
+      worker.postMessage({reference, antenna, binHz: binHz || undefined});
+    } catch (error) {
+      console.error(error);
+      finish(undefined);
+    }
+    renderResults();
+  }
+
+  function prepareReport() {
+    const job = ++revision;
+    if (reportUrl) URL.revokeObjectURL(reportUrl);
+    reportUrl = undefined;
+    download.hidden = true;
+    download.removeAttribute('href');
+    const reportStatus = field('report-status');
+    showMessage(reportStatus);
+    if (combWorker || !scan || !(scan.reference.size || scan.antenna.size)) return;
+    const snapshot = {...scan, reference: new Map(scan.reference), antenna: new Map(scan.antenna), errors: [...scan.errors]};
+    showMessage(reportStatus, 'PDF-Bericht wird erstellt …');
+    import('/rx-report.js').then(({buildRxReport}) => buildRxReport(snapshot)).then(blob => {
+      if (job !== revision) return;
+      reportUrl = URL.createObjectURL(blob);
+      download.href = reportUrl;
+      download.download = `kmcontrol-station-${snapshot.started.toISOString().slice(0, 19).replaceAll(':', '-')}.pdf`;
+      download.hidden = false;
+      showMessage(reportStatus);
+    }).catch(problem => {
+      console.error(problem);
+      if (job === revision) showMessage(reportStatus, 'PDF-Bericht konnte nicht erstellt werden.', true);
+    });
+  }
+
+  function setLock(value) {
+    locked = value;
+    setMessage(open, locked ? 'RX Messungen · Sendeschutz aktiv' : 'RX Messungen');
+    onProtectionChange();
+  }
+
+  function receiveRadioStatus(phase) {
+    radioInRx = phase === 'rx';
+    if (stage === 'cleanup') renderGuide();
   }
 
   function clearPending() {
     clearTimeout(timeout);
-    pending = 0;
-    pendingKind = '';
-    cancelling = false;
+    pending = undefined;
     progress.hidden = true;
   }
 
-  function saveJob(error) {
-    if (generatorJob) {
-      const job = {...generatorJob, runs: [...generatorJob.runs.values()], error};
-      generatorJob = null;
-      if (job.runs.some(run => run.tone_status || run.skipped)) {
-        generatorJobs = generatorJobs.filter(old => old.mode !== job.mode ||
-          (job.mode === 'linearity' && old.level !== job.level) ||
-          (job.mode === 'response' && old.digiSel !== job.digiSel));
-        generatorJobs.push(job);
-        generator.render(job.mode);
-      }
-    } else {
-      baselineError = error;
+  function abortPending(error) {
+    if (pending?.source) {
+      send({op: 'rx_measurement', action: 'cancel', id: pending.id});
+      scan.errors.push(error);
+      analyzeCombs();
     }
-    prepareReport();
+    clearPending();
+    go(locked ? 'cleanup' : 'intro');
+    showMessage(status, error, true);
   }
 
-  function startCommand(action, kind, payload = {}) {
+  function waitForBackend() {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => abortPending('Keine Antwort auf die RX-Messung.'), 26000);
+  }
+
+  function command(action, payload = {}, source) {
     const id = ++nextId;
     if (!send({op: 'rx_measurement', action, id, ...payload})) {
-      showStatus('Keine Verbindung zur RX-Messung.', true);
+      showMessage(status, 'Keine Verbindung zur RX-Messung.', true);
       return false;
     }
-    pending = id;
-    pendingKind = kind;
+    pending = {id, action, source};
     renderGuide();
     waitForBackend();
     return true;
   }
 
-  function startProtection(kind) {
-    if (startCommand('protect', kind)) {
-      setLock(true);
-      showStatus('Der IC-7610 prüft TX Inhibit und 0 % RF POWER auf MAIN und SUB …');
+  function finishEarly() {
+    if (!pending) {
+      showMessage(status);
+      go('cleanup');
+    } else if (pending.source && !pending.cancelling) {
+      if (!send({op: 'rx_measurement', action: 'cancel', id: pending.id})) {
+        disconnect();
+        return;
+      }
+      pending.cancelling = true;
+      showMessage(status, 'RX-Messreihe wird beendet …');
+      renderGuide();
+      waitForBackend();
     }
-  }
-
-  function startMeasure() {
-    const job = stage === 'generator-measure' ? {
-      ...measurement, level: measurement.mode === 'calibration' ? calibrationLevel.valueAsNumber : measurement.level,
-    } : null;
-    const payload = job ? {
-      experiment: job.mode, generator_dbm: job.level, antenna, digi_sel: job.digiSel,
-    } : {};
-    if (!startCommand(job ? 'generator' : 'start', 'measure', payload)) return;
-    if (job) {
-      generatorJob = {...job, runs: new Map()};
-    } else {
-      resetReport();
-      ++revision;
-      generatorJobs = [];
-      baselineError = '';
-      generator.reset();
-      generator.render();
-      runs.clear();
-      selected = selectedFrequency = null;
-      plannedFrequencies = [];
-      started = new Date();
-      renderRuns();
-    }
-    progress.querySelector('progress').value = 0;
-    progress.hidden = false;
-    showStatus(job ? 'Generator-Messung startet …' : 'RX-Messreihe startet …');
-    cancel.focus();
-  }
-
-  function setLock(value) {
-    locked = value;
-    onProtectionChange();
-  }
-
-  function recover(error) {
-    if (pendingKind === 'measure') {
-      send({op: 'rx_measurement', action: 'cancel', id: pending});
-      saveJob(error);
-    }
-    clearPending();
-    go(locked ? 'cleanup' : 'intro');
-    showStatus(error, true);
   }
 
   function disconnect() {
     connected = false;
-    if (locked || pending) recover('Die Verbindung wurde während der RX-Messreihe unterbrochen.');
+    radioInRx = false;
+    if (locked || pending) abortPending('Die Verbindung wurde während der RX-Messreihe unterbrochen.');
     else renderGuide();
   }
 
-  function waitForBackend() {
-    clearTimeout(timeout);
-    timeout = setTimeout(() => recover('Keine Antwort auf die RX-Messung.'), 26000);
+  function resetFrequencies() {
+    const band = activeBand();
+    low.value = (band?.low_hz ?? 28e6) / 1e6;
+    high.value = (band?.high_hz ?? 29e6) / 1e6;
+    high.setCustomValidity('');
   }
 
-  function finishEarly() {
-    if (!pending) {
-      showStatus();
-      go('cleanup');
-      return;
-    }
-    if (pendingKind !== 'measure' || cancelling) return;
-    if (!send({op: 'rx_measurement', action: 'cancel', id: pending})) {
-      disconnect();
-      return;
-    }
-    cancelling = true;
-    renderGuide();
-    showStatus('RX-Messreihe wird beendet …');
-    waitForBackend();
-  }
-
-  field('open').addEventListener('click', () => {
-    renderRuns();
-    generator.render();
+  open.addEventListener('click', () => {
+    if (!low.value) resetFrequencies();
     dialog.showModal();
     renderGuide(true);
   });
-  frequency.addEventListener('change', () => {
-    selectedFrequency = Number(frequency.value);
-    renderRuns();
-  });
-  calibrationLevel.addEventListener('input', () => renderGuide());
-  start.addEventListener('click', () => {
+  pointSelect.addEventListener('change', renderPoint);
+  field('details').addEventListener('toggle', renderPoint);
+  field('range').addEventListener('input', () => high.setCustomValidity(''));
+  start.form.addEventListener('submit', event => {
+    event.preventDefault();
     if (pending || start.disabled) return;
-    showStatus();
-    switch (stage) {
-      case 'intro': startProtection('begin'); break;
-      case 'load':
-      case 'generator-measure': startMeasure(); break;
-      case 'generator-offer': startProtection('generator'); break;
-      case 'generator-connect': generatorStep('calibration'); break;
-      case 'cleanup':
-        if (startCommand('release', 'release')) showStatus('Der Sendeschutz wird zurückgesetzt …');
-        break;
-      case 'complete': go('intro'); break;
+    showMessage(status);
+    if (stage === 'intro') {
+      const lowHz = Math.round(low.valueAsNumber * 1e6);
+      const highHz = Math.round(high.valueAsNumber * 1e6);
+      if (lowHz >= highHz) {
+        high.setCustomValidity(translate('Die Stoppfrequenz muss über der Startfrequenz liegen.'));
+        high.reportValidity();
+        return;
+      }
+      if (!command('protect')) return;
+      combWorker?.terminate();
+      combWorker = undefined;
+      scan = {lowHz, highHz, started: new Date(), reference: new Map(), antenna: new Map(), errors: []};
+      prepareReport();
+      renderResults();
+      setLock(true);
+      showMessage(status, 'Der IC-7610 prüft TX Inhibit und 0 % RF POWER auf MAIN und SUB …');
+    } else if (stage === 'reference' || stage === 'antenna') {
+      if (!command(stage, {start_hz: scan.lowHz, stop_hz: scan.highHz}, stage)) return;
+      combWorker?.terminate();
+      combWorker = undefined;
+      delete scan.combs;
+      scan[stage].clear();
+      scan.errors = [];
+      scan[stage + 'Started'] = new Date();
+      meter.max = 1;
+      meter.value = 0;
+      progress.hidden = false;
+      showMessage(status, 'RX-Messreihe startet …');
+      cancel.focus();
+    } else if (stage === 'cleanup') {
+      if (command('release')) showMessage(status, 'Der Sendeschutz wird zurückgesetzt …');
+    } else {
+      resetFrequencies();
+      go('intro');
     }
-  });
-  skip.addEventListener('click', () => {
-    if (pending || stage !== 'generator-measure' || skip.disabled) return;
-    showStatus();
-    nextGeneratorStep(true);
   });
   cancel.addEventListener('click', finishEarly);
   close.addEventListener('click', () => {
-    if (!locked && !pending) dialog.close();
+    if (!pending) dialog.close();
   });
   dialog.addEventListener('cancel', event => {
-    if (!locked && !pending) return;
+    if (!pending) return;
     event.preventDefault();
-    if (stage !== 'cleanup') finishEarly();
+    if (pending.source) finishEarly();
   });
 
   function receiveProtection(message) {
@@ -572,38 +504,28 @@ export function createRxMeasurements(send, onProtectionChange) {
       connected = true;
       setLock(message.locked);
       if (locked && !pending) {
-        if (!dialog.open) dialog.showModal();
         go('cleanup');
       } else {
-        if (!locked && stage === 'cleanup' && !pending) go('intro');
+        if (!locked && stage === 'cleanup') go('intro');
         renderGuide();
       }
       return;
     }
-    if (pending !== message.id || pendingKind === 'measure') return;
-    const kind = pendingKind;
+    if (pending?.id !== message.id || pending.source) return;
+    const action = pending.action;
     clearPending();
     setLock(message.locked);
     if (message.error) {
-      showStatus(message.error, true);
-      renderGuide(true);
-      return;
-    }
-    if (kind === 'release') {
+      go(locked ? 'cleanup' : 'intro');
+      showMessage(status, message.error, true);
+    } else if (action === 'release') {
       go('complete');
-      showStatus('RF POWER bleibt auf 0 % eingestellt.');
-    } else if (kind === 'generator') {
-      if (antenna !== message.antenna) {
-        showStatus('Bitte denselben SUB-Antenneneingang wie bei der 50-Ω-Messung auswählen.', true);
-        renderGuide(true);
-        return;
-      }
-      go('generator-connect');
-      showStatus('TX Inhibit und 0 % RF POWER auf MAIN und SUB bestätigt.');
+      showMessage(status, 'RF POWER bleibt auf 0 % eingestellt.');
     } else {
-      antenna = message.antenna;
-      go('load');
-      showStatus('TX Inhibit und 0 % RF POWER auf MAIN und SUB bestätigt.');
+      port = message.antenna;
+      scan.port = portName(port);
+      go('reference');
+      showMessage(status, 'TX Inhibit und 0 % RF POWER auf MAIN und SUB bestätigt.');
     }
   }
 
@@ -612,64 +534,62 @@ export function createRxMeasurements(send, onProtectionChange) {
       receiveProtection(message);
       return;
     }
-    if (pendingKind !== 'measure' || pending !== message.id) return;
+    if (!pending?.source || pending.id !== message.id) return;
+    const source = pending.source;
     waitForBackend();
-    if (message.phase === 'done') {
-      const wasCancelled = cancelling;
-      const wasGenerator = Boolean(generatorJob);
-      let error = [message.error, message.restore_error].filter(Boolean).map(text => translate(text)).join(' ');
-      if (!error && !wasGenerator && ![...runs.values()].some(run => run.result)) {
-        error = translate('Der IC-7610 hat keine Messkombination bestätigt.');
-      }
-      clearPending();
-      saveJob(error);
-      if (wasCancelled || message.restore_error) go('cleanup');
-      else if (error) renderGuide(true);
-      else if (wasGenerator) nextGeneratorStep(false);
-      else go('generator-offer');
-      showStatus(error || (wasGenerator ? 'Generator-Messung abgeschlossen.' : 'RX-Messreihe abgeschlossen.'), Boolean(error));
-      return;
-    }
-
     if (message.phase === 'started') {
-      if (!generatorJob) plannedFrequencies = message.frequencies_hz;
-      return;
-    }
-    if (message.phase === 'tuning') {
-      if (!cancelling) {
-        showStatus(translate('SUB wird auf {frequency} abgestimmt …',
-          {frequency: number(message.center_hz / 1e6, 6, 'MHz')}));
-      }
-      return;
-    }
-    const activeRuns = generatorJob?.runs ?? runs;
-    if (message.phase === 'setting') {
-      const meter = progress.querySelector('progress');
+      Object.assign(scan, {stepHz: message.step_hz, seconds: message.seconds, sampleRate: message.sample_rate});
       meter.max = message.total;
-      meter.value = message.step;
-      activeRuns.set(message.step, message);
-      if (!cancelling) {
-        const [preamp, att, ipPlus] = settings(message);
-        showStatus(translate('Messung {current}/{total} · {frequency} · P.AMP {preamp} · ATT {att} · IP+ {ipPlus}',
-          {current: message.step + 1, total: message.total, frequency: number(message.center_hz / 1e6, 6, 'MHz'),
-            preamp, att, ipPlus}));
+    } else if (message.phase === 'setting' && !pending.cancelling) {
+      showMessage(status, translate('Messung {current}/{total} · {range} · P.AMP {preamp}', {
+        current: message.step + 1, total: message.total, range: span(message.low_hz, message.high_hz),
+        preamp: preampName(message.preamp),
+      }));
+    } else if (message.phase === 'recovering' && !pending.cancelling) {
+      showMessage(status, 'CI-V-Verbindung unterbrochen. Der Messpunkt wird nach bestätigtem Empfang wiederholt …');
+    } else if (message.phase === 'restoring') {
+      showMessage(status, 'SUB-Einstellungen werden wiederhergestellt …');
+    } else if (message.phase === 'spurs') {
+      const chunk = pending.spurs ??= {step: message.step, lines: []};
+      if (chunk.step !== message.step || chunk.lines.length !== message.first) {
+        abortPending('Die Störlinien wurden unvollständig übertragen.');
+        return;
       }
-    } else {
-      const run = activeRuns.get(message.step);
-      if (!run) return;
-      if (message.phase === 'result') {
-        if (generatorJob) Object.assign(run, message);
-        else run.result = message;
-      } else if (message.phase === 'corrected') {
-        run.correction = message;
-      } else if (message.phase === 'skipped') {
-        run.skipped = true;
+      chunk.lines.push(...message.lines);
+    } else if (message.phase === 'result' || message.phase === 'skipped') {
+      if (message.phase === 'result' && Number.isInteger(message.spur_count)) {
+        const chunk = pending.spurs ?? {step: message.step, lines: []};
+        if (chunk.step !== message.step || chunk.lines.length !== message.spur_count) {
+          abortPending('Die Störlinien wurden unvollständig übertragen.');
+          return;
+        }
+        message.spurs = chunk.lines;
       }
-      progress.querySelector('progress').value = message.step + 1;
+      delete pending.spurs;
+      scan[source].set(message.step, message);
+      meter.value = message.step + 1;
+    } else if (message.phase === 'done') {
+      const cancelled = pending.cancelling;
+      clearPending();
+      scan.errors = [message.error, message.radio_cause, message.restore_error].filter(Boolean);
+      if (!scan.errors.length && ![...scan[source].values()].some(point => point.phase === 'result')) {
+        scan.errors.push('Der IC-7610 hat keine Messkombination bestätigt.');
+      }
+      scan[source + 'Complete'] = !scan.errors.length;
+      scan.finished = new Date();
+      analyzeCombs();
+      if (cancelled || message.restore_error) go('cleanup');
+      else if (scan.errors.length) renderGuide(true);
+      else go(source === 'reference' ? 'antenna' : 'cleanup');
+      showMessage(status, scan.errors.length ? scan.errors.map(error => translate(error)).join(' ')
+        : source === 'reference' ? '50-Ω-Messreihe abgeschlossen' : 'RX-Messreihe abgeschlossen.', Boolean(scan.errors.length));
     }
-    if (!generatorJob) renderRuns();
   }
 
-  return {receive, disconnect, isOpen: () => dialog.open, txLocked: () => locked,
-    languageChanged: () => { renderGuide(); renderRuns(); generator.render(); }};
+  return {receive, receiveRadioStatus, disconnect, isOpen: () => dialog.open, txLocked: () => locked,
+    languageChanged() {
+      renderGuide();
+      renderResults();
+      if (!pending) prepareReport();
+    }};
 }

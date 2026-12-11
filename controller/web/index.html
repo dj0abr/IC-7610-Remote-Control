@@ -497,126 +497,78 @@
 
   <dialog id="rx-measurements" class="panel rx-measurements" aria-labelledby="rx-measurements-title">
     <h2 id="rx-measurements-title" data-i18n>RX Messungen</h2>
-    <section class="rx-guide" aria-labelledby="rx-measurements-stage">
+    <form class="rx-guide" aria-labelledby="rx-measurements-stage">
       <h3 id="rx-measurements-stage" tabindex="-1"></h3>
       <p id="rx-measurements-prompt"></p>
-      <p id="rx-measurements-description" hidden></p>
-      <label id="rx-measurements-calibration-label" hidden>
-        <span data-i18n>Bestätigter Eingangspegel (dBm)</span>
-        <input id="rx-measurements-calibration-level" type="number" value="-80" step="0.1" min="-130" max="-40" required>
-      </label>
+      <div id="rx-measurements-range" class="rx-measurements-range">
+        <label><span data-i18n>Startfrequenz (MHz)</span>
+          <input id="rx-measurements-low" type="number" step="0.000001" min="0.03" max="60" required></label>
+        <label><span data-i18n>Stoppfrequenz (MHz)</span>
+          <input id="rx-measurements-high" type="number" step="0.000001" min="0.03" max="60" required></label>
+      </div>
+      <p id="rx-measurements-description" class="rx-measurements-note" hidden></p>
       <div class="rx-measurements-actions">
-        <button id="rx-measurements-start" class="rx-guide-confirm" type="button" hidden></button>
-        <button id="rx-measurements-skip" type="button" hidden></button>
+        <button id="rx-measurements-start" class="rx-guide-confirm" type="submit"></button>
         <button id="rx-measurements-cancel" type="button" hidden></button>
         <button id="rx-measurements-close" type="button" data-i18n>Schließen</button>
       </div>
-    </section>
-    <a id="rx-measurements-download" class="rx-report-download" download hidden data-i18n>PDF-Bericht herunterladen</a>
+    </form>
     <div id="rx-measurements-progress" hidden>
-      <progress max="72" value="0" aria-label="Fortschritt der RX-Messreihe" data-i18n="aria-label"></progress>
+      <progress max="1" value="0" aria-label="Fortschritt der RX-Messreihe" data-i18n="aria-label"></progress>
     </div>
     <p id="rx-measurements-status" role="status" hidden></p>
     <p id="rx-measurements-report-status" role="status" hidden></p>
-    <section id="rx-measurements-generator" class="rx-generator" hidden aria-labelledby="rx-generator-title">
-      <h3 id="rx-generator-title" data-i18n>Generator-Messungen bei 14 MHz</h3>
-      <label class="rx-measurements-frequency">
-        <span data-i18n>Messung</span>
-        <select id="rx-measurements-generator-mode"></select>
-      </label>
-      <h4 id="rx-measurements-generator-title"></h4>
-      <p id="rx-measurements-generator-summary" class="rx-measurements-note"></p>
-      <label id="rx-measurements-generator-profile-label" class="rx-measurements-frequency" hidden>
-        <span data-i18n>Profil</span><select id="rx-measurements-generator-profile"></select>
-      </label>
-      <p id="rx-measurements-generator-chart-label" class="rx-measurements-note" hidden></p>
-      <canvas id="rx-measurements-generator-chart" width="910" height="370" role="img"
-        aria-label="Diagramm der Generator-Messung" data-i18n="aria-label" hidden></canvas>
-      <div id="rx-measurements-generator-table" class="rx-measurements-table" hidden></div>
-      <details id="rx-measurements-generator-points" hidden>
-        <summary data-i18n>Frequenzpunkte anzeigen</summary>
-        <div id="rx-measurements-generator-points-table" class="rx-measurements-table"></div>
-      </details>
-    </section>
-    <div id="rx-measurements-results" hidden>
-      <label class="rx-measurements-frequency">
-        <span data-i18n>Messfrequenz</span>
-        <select id="rx-measurements-frequency"></select>
-      </label>
+    <a id="rx-measurements-download" class="rx-report-download" download hidden data-i18n>PDF-Bericht herunterladen</a>
+    <section id="rx-measurements-results" hidden aria-labelledby="rx-measurements-result-title">
+      <h3 id="rx-measurements-result-title" data-i18n>Antennenrauschen und Vorverstärker</h3>
+      <p class="rx-measurements-note" data-i18n>Empfohlen wird die niedrigste bestätigte Stufe mit mindestens 10 dB Rauschzunahme. Dann könnte ein idealer Empfänger höchstens rund 0,46 dB gewinnen.</p>
       <div class="rx-measurements-table">
         <table>
           <thead><tr>
-            <th scope="col">P.AMP</th><th scope="col">ATT</th><th scope="col">IP+</th>
-            <th scope="col" data-i18n>Rauschpegel</th>
-            <th scope="col" data-i18n>Details</th>
+            <th scope="col" data-i18n>Bereich</th>
+            <th scope="col" data-i18n>P.AMP-Empfehlung</th>
+            <th scope="col" data-i18n>Rauschzunahme</th>
+            <th scope="col" data-i18n>Max. Gewinn</th>
+            <th scope="col" data-i18n>Bewertung</th>
           </tr></thead>
-          <tbody id="rx-measurements-runs"></tbody>
+          <tbody id="rx-measurements-summary"></tbody>
         </table>
       </div>
-      <section id="rx-measurements-detail" hidden aria-labelledby="rx-measurements-detail-title">
-        <h3 id="rx-measurements-detail-title"></h3>
-        <p id="rx-measurements-meta"></p>
-        <h4 id="rx-measurements-raw-title" hidden data-i18n>Rohmessung</h4>
-        <dl class="rx-measurements-values">
-          <div><dt data-i18n>Digitaler Rauschpegel</dt><dd id="rx-measurements-noise"></dd></div>
-          <div><dt data-i18n>I/Q-RMS ohne DC</dt><dd id="rx-measurements-rms"></dd></div>
-          <div><dt>DC I</dt><dd id="rx-measurements-dci"></dd></div>
-          <div><dt>DC Q</dt><dd id="rx-measurements-dcq"></dd></div>
-          <div><dt data-i18n>I/Q-Amplitudenabweichung</dt><dd id="rx-measurements-amplitude"></dd></div>
-          <div><dt data-i18n>I/Q-Phasenabweichung</dt><dd id="rx-measurements-phase"></dd></div>
-        </dl>
-        <p class="rx-measurements-note" data-i18n>Amplituden- und Phasenabweichung sind aus der Rauschprobe geschätzt.</p>
-        <div class="rx-measurements-plots">
-          <figure>
-            <figcaption data-i18n>I/Q-Punktwolke</figcaption>
-            <canvas id="rx-measurements-cloud" width="640" height="400" role="img"
-              aria-label="I/Q-Punktwolke mit Nullpunkt" data-i18n="aria-label"></canvas>
-          </figure>
-          <figure>
-            <figcaption data-i18n>Histogramm der I/Q-Samples</figcaption>
-            <canvas id="rx-measurements-histogram" width="640" height="400" role="img"
-              aria-label="Häufigkeitsverteilung der I- und Q-Samples" data-i18n="aria-label"></canvas>
-            <div class="rx-measurements-legend"><span>I</span><span>Q</span></div>
-          </figure>
-        </div>
-        <h3 data-i18n>Störlinien (Spurs)</h3>
+      <h3 data-i18n>Störkammerkennung</h3>
+      <p id="rx-measurements-comb-status" class="rx-measurements-note" role="status"></p>
+      <div id="rx-measurements-comb-table" class="rx-measurements-table" hidden>
+        <table>
+          <thead><tr>
+            <th scope="col" data-i18n>Linienabstand</th>
+            <th scope="col" data-i18n>Frequenzbereich</th>
+            <th scope="col" data-i18n>Treffer 50 Ω / Antenne</th>
+            <th scope="col" data-i18n>Hinweis</th>
+          </tr></thead>
+          <tbody id="rx-measurements-combs"></tbody>
+        </table>
+      </div>
+      <p class="rx-measurements-note" data-i18n>Eine am 50-Ω-Abschluss sichtbare Linie kann im höheren Antennenrauschen untergehen. Die Treffer zählen nur Linien oberhalb des jeweiligen Rauschbodens.</p>
+      <details id="rx-measurements-details">
+        <summary data-i18n>Einzelmesswerte und Störlinien</summary>
+        <label class="rx-measurements-frequency">
+          <span data-i18n>Messfenster und P.AMP</span>
+          <select id="rx-measurements-point"></select>
+        </label>
+        <p id="rx-measurements-noise"></p>
         <p id="rx-measurements-spur-note" class="rx-measurements-note"></p>
         <div id="rx-measurements-spur-table" class="rx-measurements-table" hidden>
           <table>
             <thead><tr>
-              <th scope="col" data-i18n>Frequenz</th><th scope="col" data-i18n>Abstand zu SUB</th>
-              <th scope="col" data-i18n>Pegel</th><th scope="col" data-i18n>Über lokalem Rauschboden</th>
+              <th scope="col" data-i18n>Frequenz</th>
+              <th scope="col">50 Ω (dBFS)</th>
+              <th scope="col" data-i18n>Antenne (dBFS)</th>
+              <th scope="col" data-i18n>Bewertung</th>
             </tr></thead>
             <tbody id="rx-measurements-spurs"></tbody>
           </table>
         </div>
-        <section id="rx-measurements-correction" hidden aria-labelledby="rx-measurements-correction-title">
-          <h4 id="rx-measurements-correction-title" data-i18n>Trägerkorrektur</h4>
-          <p id="rx-measurements-carrier"></p>
-          <div id="rx-measurements-corrected-data" hidden>
-            <dl class="rx-measurements-values">
-              <div><dt data-i18n>I/Q-RMS roh</dt><dd id="rx-measurements-rms-before"></dd></div>
-              <div><dt data-i18n>I/Q-RMS korrigiert</dt><dd id="rx-measurements-rms-after"></dd></div>
-              <div><dt data-i18n>RMS-Abnahme</dt><dd id="rx-measurements-rms-drop"></dd></div>
-            </dl>
-            <div class="rx-measurements-plots">
-              <figure>
-                <figcaption data-i18n>I/Q-Punktwolke nach Trägerabzug</figcaption>
-                <canvas id="rx-measurements-corrected-cloud" width="640" height="400" role="img"
-                  aria-label="I/Q-Punktwolke nach Trägerabzug" data-i18n="aria-label"></canvas>
-              </figure>
-              <figure>
-                <figcaption data-i18n>I/Q-Histogramm nach Trägerabzug</figcaption>
-                <canvas id="rx-measurements-corrected-histogram" width="640" height="400" role="img"
-                  aria-label="I/Q-Histogramm nach Trägerabzug" data-i18n="aria-label"></canvas>
-                <div class="rx-measurements-legend"><span>I</span><span>Q</span></div>
-              </figure>
-            </div>
-            <p class="rx-measurements-note" data-i18n>Beide Auswertungen verwenden dieselben Samples. Die Diagramme skalieren ihre Achsen separat.</p>
-          </div>
-        </section>
-      </section>
-    </div>
+      </details>
+    </section>
   </dialog>
 
   <dialog id="rtty-preset-editor" class="panel rtty-preset-editor" aria-labelledby="rtty-preset-title">

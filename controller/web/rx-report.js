@@ -1,12 +1,15 @@
 import {locale, translate} from '/i18n.js';
-import {describeCarrier, drawCloud, drawHistogram, number, paperPlot, settings} from '/rx-measurements.js';
-import {calibrationRows, compressionText, drawGeneratorChart, imageText, linearityCurves,
-  linearSeries, profileText, responseCurves, responseSeries, toneState} from '/rx-generator.js';
+import {analyzeScan, combNotes, combSummary, idealGain, interpretation, number, pairStatus,
+  preampName, recommendationText, span} from '/rx-measurements.js';
 
 const margin = 16;
 const pageWidth = 210;
-const contentWidth = pageWidth - 2 * margin;
-const noValue = '-';
+const width = pageWidth - 2 * margin;
+const bottom = 274;
+const ink = '#163746';
+const muted = '#50616f';
+const accent = '#006f8a';
+const lineColors = {reference: '#00769a', antenna: '#ac5117'};
 let pdfLibrary;
 
 function loadPdfLibrary() {
@@ -26,355 +29,289 @@ function loadPdfLibrary() {
   return pdfLibrary;
 }
 
-function textValue(value, digits, unit = '') {
-  return Number.isFinite(value) ? number(value, digits, unit) : noValue;
-}
+const pdfText = value => String(value).replaceAll('Ω', 'Ohm').replace(/[–—]/g, '-').replaceAll('\u202f', ' ');
+const dateText = date => Number.isFinite(date?.getTime()) ? new Intl.DateTimeFormat(locale, {
+  dateStyle: 'medium', timeStyle: 'medium',
+}).format(date) : '-';
+const columns = definitions => definitions.map(([label, mm]) => ({label: translate(label), mm}));
 
-function title(doc, value, x, y, fontSize = 12) {
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(fontSize);
-  doc.setTextColor('#163746');
-  doc.text(typeof value === 'string' ? value.replaceAll('Ω', 'Ohm') : value, x, y);
-}
-
-function body(doc, value, x, y, fontSize = 9) {
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(fontSize);
-  doc.setTextColor('#283c49');
-  doc.text(typeof value === 'string' ? value.replaceAll('Ω', 'Ohm') : value, x, y);
-}
-
-function paragraph(doc, value, x, y, width = contentWidth) {
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  body(doc, doc.splitTextToSize(value.replaceAll('Ω', 'Ohm'), width), x, y, 9);
-}
-
-function table(doc, columns, rows, x, y, rowHeight, fontSize = 8.5) {
-  const width = columns.reduce((total, column) => total + column.width, 0);
-  [columns.map(column => column.label), ...rows].forEach((row, rowIndex) => {
-    const top = y + rowHeight * rowIndex;
-    doc.setFillColor(rowIndex === 0 ? '#deedf1' : rowIndex % 2 ? '#f5f8fa' : '#ffffff');
-    doc.rect(x, top, width, rowHeight, 'F');
-    let left = x;
-    row.forEach((value, index) => {
-      const column = columns[index];
-      const right = column.align === 'right';
-      doc.setFont('helvetica', rowIndex === 0 ? 'bold' : 'normal');
-      doc.setFontSize(fontSize);
-      doc.setTextColor('#283c49');
-      doc.text(value.replaceAll('Ω', 'Ohm'), right ? left + column.width - 1.5 : left + 1.5, top + rowHeight * 0.72,
-        {align: right ? 'right' : 'left'});
-      left += column.width;
-    });
-  });
-}
-
-function column(label, width, align = 'left') {
-  return {label: translate(label), width, align};
-}
-
-function groupFrequencies(frequencies, records) {
-  return [...new Set([...frequencies, ...records.map(run => run.center_hz)])]
-    .map(hz => ({hz, runs: records.filter(run => run.center_hz === hz)}));
-}
-
-function frequencyLabel(hz) {
-  return number(hz / 1e6, 6, 'MHz');
-}
-
-function dateLabel(date) {
-  return new Intl.DateTimeFormat(locale, {
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
-  }).format(date);
-}
-
-function summaryPage(doc, groups, records, started, finished, error) {
-  title(doc, translate('RX-Messbericht'), margin, 32, 28);
-  body(doc, 'Icom IC-7610  /  SUB  /  50 Ohm', margin, 42, 12);
-  body(doc, translate('Beginn {start} · Ende {end}', {start: dateLabel(started), end: dateLabel(finished)}), margin, 54);
-  const completed = records.filter(run => run.result).length;
-  const skipped = records.filter(run => run.skipped).length;
-  body(doc, translate('{completed} gemessen · {skipped} vom Gerät nicht bestätigt',
-    {completed, skipped}), margin, 62, 10);
-
-  let y = 81;
-  if (error) {
-    title(doc, translate('Unvollständige Messreihe'), margin, y);
-    paragraph(doc, translate(error), margin, y + 6);
-    y += 24;
-  }
-  title(doc, translate('Rauschpegel bei ATT 0 dB und IP+ Aus'), margin, y);
-  const overviewColumns = [
-    column('Messfrequenz', 35), column('Gemessen', 25, 'right'),
-    column('P.AMP Aus', 39, 'right'), column('P.AMP 1', 39, 'right'), column('P.AMP 2', 40, 'right'),
-  ];
-  table(doc, overviewColumns, groups.map(({hz, runs}) => [
-    frequencyLabel(hz),
-    String(runs.filter(run => run.result).length),
-    ...[0, 1, 2].map(preamp => textValue(runs.find(run => run.preamp === preamp &&
-      run.attenuator_db === 0 && !run.ip_plus)?.result?.noise_floor_dbfs, 1, 'dBFS')),
-  ]), margin, y + 5, 6);
-  y += 5 + 6 * (groups.length + 1) + 15;
-
-  title(doc, translate('Messbedingungen und Auswertung'), margin, y);
-  paragraph(doc, translate('Je bestätigter Kombination wurden zwei Sekunden SUB-I/Q aufgezeichnet. P.AMP Aus/1/2, ATT 0/6 dB und IP+ Aus/Ein wurden kombiniert. DIGI-SEL war ausgeschaltet. Die Werte sind auf den digitalen Vollpegel bezogen.'), margin, y + 7);
-  paragraph(doc, translate('Der Rauschpegel ist der Median des gemittelten Hann-FFT-Spektrums. I/Q-RMS enthält die gesamte Leistung nach Abzug des DC-Offsets. Die I/Q-Amplituden- und Phasenabweichung sind aus der Rauschprobe geschätzt.'), margin, y + 25);
-  paragraph(doc, translate('Die Punktwolken verwenden dieselbe Skala für I und Q. Die Achsenbereiche passen sich je Messlauf an. Der markierte Punkt zeigt den Mittelwert.'), margin, y + 43);
-  if (records.some(run => run.correction)) {
-    title(doc, translate('Trägerkorrektur bei 1,8 und 3,5 MHz'), margin, y + 62, 10);
-    paragraph(doc, translate('Zusätzlich zur Rohmessung wurde dieselbe Aufnahme nach Abzug des Störträgers ausgewertet. Das FFT-Maximum in der Nähe von 122,88 MHz / 90 bzw. dessen zweiter Harmonischen liefert die Startfrequenz. Aus den I/Q-Samples wurden Frequenz und komplexe Amplitude des Trägers bestimmt.'), margin, y + 68);
-  }
-}
-
-function frequencyTables(doc, groups) {
-  const columns = [
-    column('P.AMP', 16), column('ATT', 15), column('IP+', 13), column('Rauschen dBFS', 28, 'right'),
-    column('RMS dBFS', 23, 'right'), column('DC I/Q (LSB)', 34, 'right'),
-    column('I/Q dB', 24, 'right'), column('Phase °', 25, 'right'),
-  ];
-  for (let index = 0; index < groups.length; index += 2) {
-    doc.addPage();
-    title(doc, translate('Messwerte je Frequenz'), margin, 29, 17);
-    groups.slice(index, index + 2).forEach(({hz, runs}, slot) => {
-      const y = 45 + slot * 106;
-      title(doc, frequencyLabel(hz), margin, y);
-      if (runs.length === 0) {
-        body(doc, translate('Diese Frequenz wurde nicht gemessen.'), margin, y + 6);
-        return;
-      }
-      const rows = runs.map(run => {
-        const data = run.result;
-        if (!data) {
-          return [...settings(run), run.skipped ? translate('Nicht bestätigt') : translate('Offen')];
+function frequencyScale(rows, measuredLow, measuredHigh) {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const {tracks} of rows) {
+    for (const {reference, antenna} of tracks) {
+      for (const lines of [reference, antenna]) {
+        if (lines.length) {
+          low = Math.min(low, lines[0]);
+          high = Math.max(high, lines.at(-1));
         }
-        return [...settings(run),
-          textValue(data.noise_floor_dbfs, 1), textValue(data.rms_dbfs, 1),
-          `${textValue(data.dc_i, 2)} / ${textValue(data.dc_q, 2)}`,
-          textValue(data.amplitude_db, 3), textValue(data.phase_deg, 3)];
-      });
-      table(doc, columns, rows, margin, y + 4, 5.2);
-    });
+      }
+    }
   }
+  const targetStep = Math.max(1, (high - low) / 5);
+  const unit = 10 ** Math.floor(Math.log10(targetStep));
+  const step = [1, 2, 5, 10].find(factor => factor * unit >= targetStep) * unit;
+  // Leave room for the line markers at the ends, including values on exact tick boundaries.
+  const pad = (high - low) * 0.025;
+  const first = Math.max(measuredLow, Math.floor((low - pad) / step) * step);
+  const last = Math.min(measuredHigh, Math.ceil((high + pad) / step) * step);
+  const start = Math.ceil(first / step);
+  const end = Math.floor(last / step);
+  const ticks = Array.from({length: end - start + 1}, (_, index) => (start + index) * step);
+  return {first, last, ticks, digits: Math.max(0, Math.ceil(Math.log10(1e6 / step)))};
 }
 
-function detailPlots(doc, data, y, canvas) {
-  title(doc, translate('I/Q-Punktwolke'), margin, y + 14, 8.5);
-  drawCloud(canvas, data, paperPlot);
-  doc.addImage(canvas.toDataURL('image/jpeg', 0.88), 'JPEG', margin, y + 15, 75, 46.875);
-  title(doc, translate('Histogramm der I/Q-Samples'), margin, y + 67, 8.5);
-  drawHistogram(canvas, data, paperPlot);
-  doc.addImage(canvas.toDataURL('image/jpeg', 0.88), 'JPEG', margin, y + 68, 75, 46.875);
-  doc.setFillColor(paperPlot.i);
-  doc.rect(margin + 57, y + 65, 1.8, 1.8, 'F');
-  body(doc, 'I', margin + 60, y + 67, 8);
-  doc.setFillColor(paperPlot.q);
-  doc.rect(margin + 65, y + 65, 1.8, 1.8, 'F');
-  body(doc, 'Q', margin + 68, y + 67, 8);
+function createLayout(doc) {
+  let y = 24;
+  let section = '';
 
-}
-
-function correctedBlock(doc, run, y, canvas) {
-  const corrected = run.correction;
-  title(doc, translate(corrected.status === 'removed' ? 'Auswertung nach Trägerabzug' : 'Trägerkorrektur'), margin, y, 12);
-  body(doc, describeCarrier(corrected), margin, y + 6, 8.5);
-  if (corrected.status !== 'removed') return;
-
-  detailPlots(doc, corrected, y, canvas);
-  const drop = Number.isFinite(run.result.rms_dbfs) && Number.isFinite(corrected.rms_dbfs)
-    ? run.result.rms_dbfs - corrected.rms_dbfs : null;
-  table(doc, [column('Messwert', 63), column('Wert', 34, 'right')], [
-    [translate('I/Q-RMS roh'), textValue(run.result.rms_dbfs, 1, 'dBFS')],
-    [translate('I/Q-RMS korrigiert'), textValue(corrected.rms_dbfs, 1, 'dBFS')],
-    [translate('RMS-Abnahme'), textValue(drop, 1, 'dB')],
-    [translate('Trägerfrequenz'), textValue(corrected.carrier_hz, 2, 'Hz')],
-    [translate('Trägerpegel'), textValue(corrected.carrier_dbfs, 1, 'dBFS')],
-    ['I (t = 0)', textValue(corrected.amplitude_i, 2, 'LSB')],
-    ['Q (t = 0)', textValue(corrected.amplitude_q, 2, 'LSB')],
-  ], 97, y + 11, 4.25);
-  paragraph(doc, translate('Beide Auswertungen verwenden dieselben Samples. Die Diagramme skalieren ihre Achsen separat.'),
-    97, y + 51, 97);
-}
-
-function detailBlock(doc, run, y, canvas) {
-  const data = run.result;
-  const [preamp, att, ipPlus] = settings(run);
-  title(doc, `${frequencyLabel(data.center_hz)}  ·  P.AMP ${preamp}  ·  ATT ${att}  ·  IP+ ${ipPlus}`, margin, y, 12);
-  const description = run.correction ? 'Rohmessung · {seconds} s · {samples} I/Q-Samples · FFT-Raster {bin} Hz'
-    : '{seconds} s · {samples} I/Q-Samples · FFT-Raster {bin} Hz';
-  body(doc, translate(description, {
-    seconds: number(data.sample_count / data.sample_rate, 1), samples: number(data.sample_count, 0),
-    bin: number(data.bin_hz, 2),
-  }), margin, y + 6, 8.5);
-
-  detailPlots(doc, data, y, canvas);
-
-  const x = 97;
-  table(doc, [column('Messwert', 63), column('Wert', 34, 'right')], [
-    [translate('Digitaler Rauschpegel'), textValue(data.noise_floor_dbfs, 1, 'dBFS')],
-    [translate('I/Q-RMS ohne DC'), textValue(data.rms_dbfs, 1, 'dBFS')],
-    ['DC I', textValue(data.dc_i, 3, 'LSB')],
-    ['DC Q', textValue(data.dc_q, 3, 'LSB')],
-    [translate('I/Q-Amplitudenabweichung'), textValue(data.amplitude_db, 3, 'dB')],
-    [translate('I/Q-Phasenabweichung'), textValue(data.phase_deg, 3, '°')],
-  ], x, y + 11, 4.25);
-
-  title(doc, translate('Störlinien (Spurs)'), x, y + 48, 9);
-  if (!data.spurs.length) {
-    paragraph(doc, translate('Keine Störlinie ab {margin} dB über dem lokalen Rauschboden gefunden.',
-      {margin: data.spur_margin_db}), x, y + 53, 97);
-    return;
+  function font(size, bold = false, color = ink) {
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    doc.setFontSize(size);
+    doc.setTextColor(color);
   }
-  table(doc, [column('Frequenz Hz', 28, 'right'), column('Offset Hz', 23, 'right'),
-    column('dBFS', 20, 'right'), column('Über Boden dB', 26, 'right')], data.spurs.map(spur => [
-    textValue(data.center_hz + spur.offset_hz, 0), textValue(spur.offset_hz, 1),
-    textValue(spur.dbfs, 1), textValue(spur.above_floor_db, 1),
-  ]), x, y + 51, 4.3, 8);
-}
 
-async function generatorPages(doc, canvas, rawRuns, jobs) {
-  function page(heading, setup) {
+  function newPage() {
     doc.addPage();
-    title(doc, translate(heading), margin, 30, 17);
-    paragraph(doc, translate(setup), margin, 39);
-  }
-
-  const calibration = calibrationRows(rawRuns, jobs);
-  if (calibration.length) {
-    page('Pegelkalibrierung und Rauschzahl', 'SUB 14,000 MHz · unmodulierter Generatorträger 14,050 MHz. Der Referenzpegel gilt am SUB-Antenneneingang.');
-    const generator = calibration.find(item => Number.isFinite(item.run.generator_dbm));
-    if (generator) body(doc, `${translate('Referenzpegel')} ${textValue(generator.run.generator_dbm, 1, 'dBm')}`, margin, 51);
-    table(doc, [column('P.AMP / ATT / IP+', 31), column('Träger dBFS', 23, 'right'), column('K dB', 15, 'right'),
-      column('dBm/Hz', 22, 'right'), column('dBm / 1 kHz', 23, 'right'), column('NF dB', 15, 'right'), column('Status', 49)],
-    calibration.map(({run, k, density, nf, noiseKHz, state}) => [
-      settings(run).join(' / '), textValue(run.signal_dbfs, 1), textValue(k, 1), textValue(density, 1),
-      textValue(noiseKHz, 1), textValue(nf, 1), state,
-    ]), margin, 56, 6, 8);
-    const y = 56 + 6 * (calibration.length + 1) + 10;
-    body(doc, 'K = P(I/Q, dBFS) - P(Generator, dBm)', margin, y);
-    body(doc, 'N(Eingang, dBm/Hz) = N(I/Q, dBFS/Hz) - K', margin, y + 6);
-    body(doc, 'NF (dB) = N(Eingang, dBm/Hz) + 174', margin, y + 12);
-    paragraph(doc, translate('Rauschdichte im 5-kHz-Fenster um 14,050 MHz mit Hann-Messbandbreite. NF geschätzt bei 290 K aus gepaarten Aufnahmen mit bestätigtem RF-Gain Maximum und AGC Aus. Der Träger muss mindestens 30 dB über dem lokalen FFT-Rauschboden liegen.'), margin, y + 22);
-  }
-
-  canvas.width = 910;
-  canvas.height = 370;
-  const curves = linearityCurves(jobs);
-  if (curves.length) {
-    page('Linearität und Kompression', 'SUB 14,000 MHz · Generator 14,050 MHz. Der Referenzpegel wurde je Messpunkt manuell gesetzt.');
-    table(doc, [column('Profil', 75), column('1-dB-Kompression', 57, 'right'), column('I/Q-Vollaussteuerung', 46, 'right')],
-      curves.map(curve => [profileText(curve.profile), compressionText(curve), textValue(curve.clip, 1, 'dBm')]), margin, 52, 6);
-    const y = 52 + 6 * (curves.length + 1) + 10;
-    paragraph(doc, translate('Die gestrichelte Referenz verwendet den Median des Verstärkungsmaßes der drei niedrigsten gültigen Punkte. Eine Kompression wird als Intervall zwischen den gemessenen Pegeln angegeben. I/Q-Vollaussteuerung bezeichnet Anschläge im digitalen Sampleformat.'), margin, y);
-    for (const curve of curves) {
-      doc.addPage();
-      title(doc, profileText(curve.profile), margin, 28, 14);
-      body(doc, `P1dB ${compressionText(curve)}`, margin, 36, 9);
-      if (curve.runs.some(run => Number.isFinite(run.signal_dbfs))) {
-        drawGeneratorChart(canvas, linearSeries(curve, true),
-          {xLabel: translate('Generator am Eingang (dBm)'), yLabel: 'dBFS', xRange: [-100, -40], paper: true});
-        doc.addImage(canvas.toDataURL('image/jpeg', 0.88), 'JPEG', margin, 40, contentWidth, contentWidth * 370 / 910);
-      }
-      const rows = curve.runs.map(run => [
-        textValue(run.generator_dbm, 1), textValue(run.signal_dbfs, 1),
-        Number.isFinite(curve.gain) && Number.isFinite(run.signal_dbfs) ? textValue(run.signal_dbfs - run.generator_dbm - curve.gain, 1) : noValue,
-        toneState(run),
-      ]);
-      const columns = [column('Eingang dBm', 36), column('Träger dBFS', 35, 'right'),
-        column('Abweichung dB', 39, 'right'), column('Status', 68)];
-      table(doc, columns, rows.slice(0, 29), margin, 118, 5);
-      for (let index = 29; index < rows.length; index += 45) {
-        doc.addPage();
-        title(doc, profileText(curve.profile), margin, 28, 14);
-        table(doc, columns, rows.slice(index, index + 45), margin, 38, 5);
-      }
-      await new Promise(resolve => setTimeout(resolve, 0));
+    y = 24;
+    if (section) {
+      font(13, true);
+      doc.text(pdfText(section), margin, y);
+      y += 9;
     }
   }
 
-  const response = responseCurves(jobs);
-  if (response.length) {
-    page('Frequenzgang', 'Generator 14,000 MHz bei -80 dBm. SUB wurde von 13,040 bis 14,960 MHz in 10-kHz-Schritten abgestimmt.');
-    if (response.some(curve => curve.points.length)) {
-      drawGeneratorChart(canvas, responseSeries(response, true), {xLabel: translate('Träger relativ zu SUB (kHz)'),
-        yLabel: translate('Relativpegel (dB)'), xRange: [-960, 960], paper: true});
-      doc.addImage(canvas.toDataURL('image/jpeg', 0.88), 'JPEG', margin, 52, contentWidth, contentWidth * 370 / 910);
+  function reserve(height) {
+    if (y + height > bottom) newPage();
+  }
+
+  function heading(text, size = 14) {
+    reserve(15);
+    font(size, true);
+    doc.text(pdfText(text), margin, y + 4);
+    y += size >= 20 ? 13 : 9;
+  }
+
+  function paragraph(text, options = {}) {
+    const {size = 10, color = ink, bold = false, after = 3} = options;
+    const lineHeight = size * 0.43;
+    font(size, bold, color);
+    const lines = doc.splitTextToSize(pdfText(text), width);
+    reserve(lines.length * lineHeight + after);
+    font(size, bold, color);
+    doc.text(lines, margin, y + lineHeight * .8);
+    y += lines.length * lineHeight + after;
+  }
+
+  function table(fields, rows) {
+    if (!rows.length) return;
+    const size = 8.5;
+    const lineHeight = 3.65;
+    function prepare(values, header) {
+      font(size, header);
+      const texts = values.map((value, index) => doc.splitTextToSize(pdfText(value), fields[index].mm - 4));
+      return {texts, height: Math.max(...texts.map(lines => lines.length)) * lineHeight + 3};
     }
-    body(doc, translate('DIGI-SEL Aus durchgezogen · Ein gestrichelt · Pfeil zeigt obere Pegelgrenze'), margin, 131, 8.5);
-    table(doc, [column('DIGI-SEL', 22), column('Messpunkte', 26, 'right'), column('Referenz dBFS', 34, 'right'),
-      column('-3 dB kHz', 30, 'right'), column('Welligkeit dB', 31, 'right'), column('Asymmetrie dB', 35, 'right')], response.map(curve => [
-      translate(curve.job.digiSel ? 'Ein' : 'Aus'), String(curve.runs.length), textValue(curve.reference, 1), textValue(curve.bandwidth, 1),
-      textValue(curve.ripple, 2), textValue(curve.symmetry, 2),
-    ]), margin, 138, 6);
-    paragraph(doc, translate('DC und Nyquist liegen in Messlücken. Welligkeit und Asymmetrie beziehen sich auf ±500 kHz. Die Kurve enthält den Einfluss der analogen HF-Filter.'), margin, 165);
-    paragraph(doc, translate('Die Normierung verwendet den Median der gemessenen Trägerpegel in den zentralen ±50 kHz.'), margin, 179);
-  }
-
-  const image = jobs.find(job => job.mode === 'image');
-  if (image?.runs.length) {
-    page('Spiegelfrequenzunterdrückung', 'SUB 14,000 MHz · Generator 14,200 MHz bei -60 dBm. Der Spiegel wird am negativen Offset des gemessenen Nutzträgers ausgewertet.');
-    table(doc, [column('Profil', 61), column('Nutzträger dBFS', 28, 'right'), column('Spiegel dBFS', 28, 'right'),
-      column('IRR', 24, 'right'), column('Status', 37)], image.runs.map(run => [
-      profileText(run), textValue(run.signal_dbfs, 1),
-      Number.isFinite(run.mirror_limit_dbfs) ? `< ${textValue(run.mirror_limit_dbfs, 1)}` : textValue(run.mirror_dbfs, 1),
-      imageText(run), Number.isFinite(run.signal_dbfs) && !run.clip_count ? noValue : toneState(run),
-    ]), margin, 55, 6, 8);
-    paragraph(doc, translate('Ein größer-als-Zeichen kennzeichnet eine Untergrenze der IRR. Die Messgrenze liegt 12 dB über dem lokalen FFT-Rauschboden am Spiegeloffset.'), margin,
-      55 + 6 * (image.runs.length + 1) + 10);
-  }
-
-  const interruptions = jobs.filter(job => job.error);
-  if (interruptions.length) {
-    for (let index = 0; index < interruptions.length; index += 15) {
-      page('Unvollständige Generator-Messungen', 'Die erfassten Werte stehen in den jeweiligen Abschnitten.');
-      interruptions.slice(index, index + 15).forEach((job, slot) => {
-        paragraph(doc, translate(job.error), margin, 55 + 12 * slot);
+    function draw(row, header, index) {
+      doc.setFillColor(header ? '#deedf1' : index % 2 ? '#f5f8fa' : '#ffffff');
+      doc.rect(margin, y, width, row.height, 'F');
+      font(size, header);
+      let x = margin;
+      row.texts.forEach((lines, index) => {
+        doc.text(lines, x + 2, y + 3.8, {lineHeightFactor: lineHeight / (size * 0.352778)});
+        x += fields[index].mm;
       });
+      y += row.height;
+    }
+
+    const header = prepare(fields.map(field => field.label), true);
+    rows.forEach((values, index) => {
+      const row = prepare(values, false);
+      if (y + row.height + (index === 0 ? header.height : 0) > bottom) {
+        newPage();
+        draw(header, true, 0);
+      } else if (index === 0) {
+        draw(header, true, 0);
+      }
+      draw(row, false, index);
+    });
+    y += 5;
+  }
+
+  function combChart(patterns, measuredLow, measuredHigh) {
+    const rows = patterns.map((comb, index) => ({...comb, index: index + 1})).filter(comb => comb.tracks?.length);
+    if (!rows.length) return false;
+    const previousSection = section;
+    next('Störkämme über der Frequenz');
+    const {first, last, ticks, digits} = frequencyScale(rows, measuredLow, measuredHigh);
+    const x0 = margin + 39;
+    const x1 = pageWidth - margin - 6;
+    const x = frequency => x0 + (frequency - first) / (last - first) * (x1 - x0);
+    const rowHeight = 12;
+    const legendHeight = 8;
+    const axisHeight = 12;
+    const lanes = [
+      {key: 'reference', label: '50 Ω', legend: translate('50-Ω-Abschluss'), offset: 3.5},
+      {key: 'antenna', label: translate('Ant.'), legend: translate('Antenne'), offset: 8.5},
+    ];
+
+    function drawBatch(batch) {
+      for (const [index, lane] of lanes.entries()) {
+        const left = x0 + index * 52;
+        doc.setDrawColor(lineColors[lane.key]);
+        doc.setLineWidth(0.35);
+        doc.line(left, y + 2.5, left, y + 5.5);
+        font(8.5, false, muted);
+        doc.text(pdfText(lane.legend), left + 2.5, y + 5);
+      }
+      y += legendHeight;
+      const base = y + batch.length * rowHeight;
+      for (const [index, comb] of batch.entries()) {
+        if (comb.index % 2 === 1) {
+          doc.setFillColor('#f2f7f9');
+          doc.rect(margin, y + index * rowHeight, width, rowHeight, 'F');
+        }
+      }
+      doc.setDrawColor('#cadade');
+      doc.setLineWidth(0.13);
+      for (const tick of ticks) doc.line(x(tick), y, x(tick), base + 1.5);
+      doc.line(x0, base, x1, base);
+      for (const [index, comb] of batch.entries()) {
+        const top = y + index * rowHeight;
+        font(8.5, true);
+        doc.text(translate('Kamm {number}', {number: comb.index}), margin + 2, top + 6.8);
+        for (const lane of lanes) {
+          const center = top + lane.offset;
+          font(8, false, lineColors[lane.key]);
+          doc.text(pdfText(lane.label), x0 - 3, center + 1, {align: 'right'});
+          doc.setDrawColor('#d2dfe4');
+          doc.setLineWidth(0.13);
+          doc.line(x0, center, x1, center);
+
+          doc.setDrawColor(lineColors[lane.key]);
+          doc.setLineWidth(0.28);
+          const doublet = comb.tracks.length === 2;
+          for (const [track, lines] of comb.tracks.entries()) {
+            const middle = center + (doublet ? (track === 0 ? -1.05 : 1.05) : 0);
+            const halfHeight = doublet ? 0.76 : 1.48;
+            for (const frequency of lines[lane.key]) doc.line(x(frequency), middle - halfHeight, x(frequency), middle + halfHeight);
+          }
+        }
+      }
+      font(8, false, muted);
+      for (const tick of ticks) doc.text(number(tick / 1e6, digits), x(tick), base + 5, {align: 'center'});
+      doc.text(translate('Frequenz (MHz)'), (x0 + x1) / 2, base + 9.5, {align: 'center'});
+      y = base + axisHeight;
+    }
+
+    for (let firstRow = 0; firstRow < rows.length;) {
+      reserve(rowHeight + legendHeight + axisHeight);
+      const capacity = Math.max(1, Math.floor((bottom - y - legendHeight - axisHeight) / rowHeight));
+      drawBatch(rows.slice(firstRow, firstRow + capacity));
+      firstRow += capacity;
+    }
+    section = previousSection;
+    if (rows.some(comb => comb.tracks.length === 2)) {
+      paragraph(translate('Bei Doppellinien erscheinen die beiden Reihen innerhalb jeder Spur versetzt.'), {size: 8.5, color: muted});
+    }
+    return true;
+  }
+
+  function next(title, fresh = false) {
+    section = translate(title);
+    if (fresh || y + 45 > bottom) newPage();
+    else heading(section);
+  }
+
+  function finish() {
+    const pages = doc.getNumberOfPages();
+    for (let page = 1; page <= pages; ++page) {
+      doc.setPage(page);
+      doc.setFillColor(accent);
+      doc.rect(margin, 12, 14, 1.3, 'F');
+      font(8, true, muted);
+      doc.text('kmcontrol  /  IC-7610', margin + 18, 13.2);
+      doc.setDrawColor('#bdd1d9');
+      doc.line(margin, 281, pageWidth - margin, 281);
+      doc.text(pdfText(translate('Stationsmessung')), margin, 287);
+      doc.text(`${page} / ${pages}`, pageWidth - margin, 287, {align: 'right'});
     }
   }
+
+  return {heading, paragraph, table, combChart, next, finish};
 }
 
-export async function buildRxReport({records, frequencies, started, finished, error, generatorJobs = []}) {
+export async function buildRxReport(scan) {
   const JsPdf = await loadPdfLibrary();
   const doc = new JsPdf({format: 'a4', unit: 'mm', compress: true, putOnlyUsedFonts: true});
-  doc.setProperties({title: translate('RX-Messbericht'), subject: 'IC-7610 / kmcontrol', creator: 'kmcontrol'});
-  const groups = groupFrequencies(frequencies, records);
-  summaryPage(doc, groups, records, started, finished, error);
-  frequencyTables(doc, groups);
-
-  const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 400;
-  const measured = records.filter(run => run.result);
-  for (let index = 0; index < measured.length;) {
-    doc.addPage();
-    const run = measured[index++];
-    detailBlock(doc, run, 24, canvas);
-    if (run.correction || (measured[index] && !measured[index].correction)) {
-      doc.setDrawColor('#bdd1d9');
-      doc.line(margin, 147, pageWidth - margin, 147);
-      if (run.correction) {
-        correctedBlock(doc, run, 154, canvas);
-      } else {
-        detailBlock(doc, measured[index++], 154, canvas);
-      }
-    }
-    await new Promise(resolve => setTimeout(resolve, 0));
+  doc.setProperties({title: translate('Stationsmessung'), subject: 'IC-7610 / kmcontrol', creator: 'kmcontrol'});
+  const {heading, paragraph, table, combChart, next, finish} = createLayout(doc);
+  const {pairs, summaries} = analyzeScan(scan);
+  heading(translate('Stationsmessung'), 24);
+  paragraph(span(scan.lowHz, scan.highHz), {size: 15, bold: true, color: accent});
+  paragraph(translate('SUB-Eingang {port} · Messfenster bis {width} · {seconds} s je Aufnahme', {
+    port: scan.port ?? '-',
+    width: number(scan.stepHz / 1e6, 3, 'MHz'),
+    seconds: number(scan.seconds, 0),
+  }), {color: muted});
+  paragraph(translate('50-Ω-Durchlauf {ref} · Antennendurchlauf {ant}', {
+    ref: dateText(scan.referenceStarted), ant: dateText(scan.antennaStarted),
+  }), {color: muted});
+  const complete = scan.referenceComplete && scan.antennaComplete;
+  paragraph(translate(complete ? 'Beide Durchläufe abgeschlossen' : 'Messreihe unvollständig'), {bold: true, color: accent});
+  for (const error of [...new Set(scan.errors)]) paragraph(translate(error), {color: muted});
+  heading(translate('Störkammerkennung'));
+  paragraph(combSummary(scan.combs), {color: muted});
+  let hasChart = false;
+  if (scan.combs?.patterns.length) {
+    table(columns([['Kamm', 14], ['Abstand Hz', 28], ['Frequenzbereich', 44], ['Treffer 50 Ω / Antenne', 28],
+      ['Hinweis', 64]]), scan.combs.patterns.map((comb, index) => [
+      String(index + 1), number(comb.spacing, 0), span(comb.low, comb.high),
+      `${number(comb.ref, 0)} / ${number(comb.ant, 0)}`, combNotes(comb),
+    ]));
+    hasChart = combChart(scan.combs.patterns, scan.lowHz, scan.highHz);
+  } else if (scan.combs) {
+    paragraph(translate('Kein belastbarer Störkamm gefunden.'));
   }
+  paragraph(translate('Eine am 50-Ω-Abschluss sichtbare Linie kann im höheren Antennenrauschen untergehen. Die Treffer zählen nur Linien oberhalb des jeweiligen Rauschbodens.'));
+  paragraph(translate('Linien am 50-Ω-Abschluss können im Gerät entstehen oder in den Messaufbau einstrahlen. Zusätzliche Linien an der Antenne können Sender, lokale Störer oder Mischprodukte sein.'));
 
-  if (generatorJobs.length) await generatorPages(doc, canvas, records, generatorJobs);
-
-  const pages = doc.getNumberOfPages();
-  for (let page = 1; page <= pages; ++page) {
-    doc.setPage(page);
-    doc.setFillColor('#006f8a');
-    doc.rect(margin, 12, 14, 1.3, 'F');
-    body(doc, 'kmcontrol  /  IC-7610', margin + 18, 13.2, 8);
-    doc.setDrawColor('#bdd1d9');
-    doc.line(margin, 281, pageWidth - margin, 281);
-    body(doc, translate('RX-Messbericht'), margin, 287, 8);
-    doc.text(`${page} / ${pages}`, pageWidth - margin, 287, {align: 'right'});
+  if (complete) {
+    if (hasChart) next('Vorverstärker im Betrieb');
+    else heading(translate('Vorverstärker im Betrieb'));
+    paragraph(translate('Empfohlen wird die niedrigste bestätigte Stufe mit mindestens 10 dB Rauschzunahme. Dann könnte ein idealer Empfänger höchstens rund 0,46 dB gewinnen.'));
+    paragraph(translate('Unter 10 dB erscheint die beste gemessene Stufe. Bei einem Band aus mehreren Fenstern zählt für jede Stufe der kleinste Wert im gemessenen Teil des Bands.'));
+    table(columns([['Bereich', 44], ['P.AMP', 38], ['Zunahme dB', 21], ['Max. Gewinn dB', 23], ['Bewertung', 52]]),
+      summaries.map(({band, low, high, recommendation, delta}) => [
+        [band, span(low, high)].filter(Boolean).join(' · '), recommendationText(recommendation), number(delta),
+        number(idealGain(delta), 3), translate(interpretation(delta)),
+      ]));
+  } else {
+    paragraph(translate('Für eine Empfehlung braucht es beide Durchläufe. Die erfassten Einzelwerte stehen im Bericht.'));
   }
+  next('Messwerte je Frequenzfenster', !hasChart);
+  paragraph(translate('Die Rauschdichte in dBFS/Hz beschreibt den typischen digitalen Pegel pro Hertz. Die Rauschzunahme ist der Antennenwert minus der 50-Ω-Wert bei derselben Einstellung.'));
+  table(columns([['Fenster / P.AMP', 44], ['50 Ω dBFS/Hz', 23], ['Ant. dBFS/Hz', 23], ['Zunahme dB', 19],
+    ['Max. Gewinn dB', 21], ['Bewertung', 48]]), pairs.map(pair => [
+    `${span(pair.low, pair.high)} · ${preampName(pair.preamp)}`, number(pair.ref?.noise_density_dbfs_hz),
+    number(pair.ant?.noise_density_dbfs_hz), number(pair.delta), number(idealGain(pair.delta), 3),
+    translate(pairStatus(pair) || interpretation(pair.delta)),
+  ]));
+
+  next('Messmethode und Grenzen');
+  paragraph(translate('Die Leistung wird über Hann-FFT-Fenster gemittelt. Der Median der Bins im Messfenster schätzt die Rauschdichte und hält den Einfluss einzelner schmaler Linien klein. Breitbandige Störungen gehen in den Rauschboden ein.'));
+  paragraph(translate('Für jede Aufnahme sind RF GAIN Maximum, AGC Aus, ATT 0 dB, IP+ Aus und DIGI-SEL Aus über CI-V bestätigt. SUB wird je Fenster abgestimmt. Der PDF-Bericht weist nicht bestätigte Stufen und digitale Anschläge aus.'));
+  const first = pairs.find(pair => pair.ref?.bin_hz || pair.ant?.bin_hz);
+  const reading = first?.ref?.bin_hz ? first.ref : first?.ant;
+  paragraph(translate('I/Q-Abtastrate {rate}. FFT-Raster {bin}. Bei einer SUB-Mitte im Messbereich bleibt jeweils ein Streifen von ±{guard} um die Mitte bei der Auswertung ausgespart.', {
+    rate: number(scan.sampleRate / 1e6, 2, 'MS/s'), bin: number(reading?.bin_hz, 2, 'Hz'),
+    guard: number(reading?.dc_guard_hz, 0, 'Hz'),
+  }));
+  paragraph(translate('Die Kammsuche nutzt sämtliche erkannten Linien ab 12 dB über dem lokalen FFT-Rauschboden. Wiederholte Treffer über mehrere P.AMP-Stufen zählen pro Anschluss nur einmal. Geclippte Aufnahmen bleiben bei der Kammsuche außen vor.'));
+  paragraph(translate('Abschnitte mit passendem Linienabstand und demselben Frequenzraster werden zusammengefasst. Die angezeigten Abstände sind auf ganze Hertz gerundet.'));
+  paragraph(translate('Ein Histogramm der paarweisen Linienabstände liefert Kandidaten. Eine lineare Regression prüft das Frequenzraster. Die Auswertung verlangt mindestens vier passende Linien und lässt fehlende Zähne zu. Bei Doppellinien haben zwei benachbarte Reihen einen gemeinsamen Abstand. Ein passender RX-Taktabstand ist ein Hinweis auf die Ursache.'));
+  paragraph(translate('Der maximale Gewinn schätzt ab, was ein idealer rauschfreier Empfänger noch bringen könnte. Die Rechnung behandelt das gesamte 50-Ω-Rauschen als Empfängeranteil. Da der Abschluss selbst thermisch rauscht, ist der Gewinn konservativ nach oben abgeschätzt. Bei 10 dB Rauschzunahme sind es etwa 0,46 dB, bei 20 dB etwa 0,044 dB.'));
+  paragraph(translate('Ein hoher Antennenrauschpegel kann auch auf lokale Störungen hinweisen. Die Vorverstärkerempfehlung beschreibt die Empfindlichkeit unter den gemessenen Bedingungen. Die tatsächlich nutzbare Reserve bei sehr starken Signalen kann je nach Stufe unterschiedlich sein.'));
+  finish();
   return doc.output('blob');
 }

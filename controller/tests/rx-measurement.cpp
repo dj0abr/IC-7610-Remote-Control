@@ -1,7 +1,6 @@
+#include "rx-measurement.hpp"
 #include "spectrum.hpp"
 
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QtEndian>
 #include <cmath>
 #include <cstdlib>
@@ -11,9 +10,11 @@
 
 namespace
 {
-constexpr int sampleRate = 1920000;
-constexpr int testCenterHz = 7050000;
-constexpr int count = 8 * Spectrum::size;
+constexpr int sampleRate = 1'920'000;
+constexpr int centerHz = 28'440'000;
+constexpr int low = 28'000'000;
+constexpr int high = 29'000'000;
+constexpr int count = 16 * Spectrum::size;
 constexpr double toneHz = 24678.25;
 
 void require(bool pass, const char* message)
@@ -25,137 +26,79 @@ void require(bool pass, const char* message)
     }
 }
 
-QByteArray input(double amplitude, double offsetHz = toneHz, double phaseOffset = 0,
-                 double otherAmplitude = 0, double otherOffsetHz = toneHz)
+QByteArray input(double noise, double tone = 0, bool clip = false)
 {
     QByteArray samples(count * 4, Qt::Uninitialized);
     std::mt19937 engine(7610);
-    std::normal_distribution<double> normal(0, 1);
-    const double phase = 13 * std::numbers::pi / 180;
+    std::normal_distribution<double> normal(0, noise);
     for (int index = 0; index < count; ++index)
     {
-        const double a = normal(engine);
-        const double b = normal(engine);
-        const double angle = 2 * std::numbers::pi * index * offsetHz / sampleRate + phaseOffset;
-        const double otherAngle = 2 * std::numbers::pi * index * otherOffsetHz / sampleRate;
-        const double i = 12 + 48 * a + amplitude * std::cos(angle) + otherAmplitude * std::cos(otherAngle);
-        const double q = -7 + 24 * (std::sin(phase) * a + std::cos(phase) * b) +
-                         amplitude * std::sin(angle) + otherAmplitude * std::sin(otherAngle);
-        qToLittleEndian(static_cast<qint16>(std::lround(i)), samples.data() + index * 4);
-        qToLittleEndian(static_cast<qint16>(std::lround(q)), samples.data() + index * 4 + 2);
+        const double angle = 2 * std::numbers::pi * index * toneHz / sampleRate;
+        const double outside = 2 * std::numbers::pi * index * -490'000.3 / sampleRate;
+        const auto i = std::lround(120 + normal(engine) + tone * std::cos(angle) + tone * std::cos(outside));
+        const auto q = std::lround(-70 + normal(engine) + tone * std::sin(angle) + tone * std::sin(outside));
+        qToLittleEndian(static_cast<qint16>(i), samples.data() + index * 4);
+        qToLittleEndian(static_cast<qint16>(q), samples.data() + index * 4 + 2);
     }
+    if (clip) qToLittleEndian<qint16>(32767, samples.data() + 4);
     return samples;
 }
-
-void testCarrierRemoval(Spectrum& spectrum, int centerHz, double carrierHz)
-{
-    constexpr auto correctionKey = "carrier_correction";
-    constexpr double amplitude = 6000;
-    constexpr double phase = 1.07;
-    const auto raw = spectrum.measureRx(input(amplitude, carrierHz - centerHz, phase), centerHz, sampleRate);
-    const auto corrected = raw.value(QLatin1String(correctionKey)).toObject();
-    const auto value = [&corrected](const char* name) { return corrected.value(QLatin1String(name)).toDouble(); };
-    require(corrected.value(QStringLiteral("status")).toString() == QStringLiteral("removed"), "Expected coherent carrier");
-    require(std::abs(value("carrier_hz") - carrierHz) < 0.02, "Carrier frequency was not refined across the capture");
-    require(std::abs(value("amplitude_i") - amplitude * std::cos(phase)) < 1, "Wrong in-phase carrier amplitude");
-    require(std::abs(value("amplitude_q") - amplitude * std::sin(phase)) < 1, "Wrong quadrature carrier amplitude");
-    require(std::abs(value("rms_dbfs") - (-55.72)) < 0.1, "Removing the carrier did not recover the input noise RMS");
-    require(std::abs(value("dc_i") - 12) < 0.25, "Removing the carrier changed the DC offset");
-    require(raw.value(QStringLiteral("rms_dbfs")).toDouble() - value("rms_dbfs") > 40,
-            "The original RMS should retain the carrier contribution");
-    require(raw.value(QStringLiteral("spurs")).toArray().size() == 1, "The original spur was lost");
-    require(corrected.value(QStringLiteral("points")).toArray().size() == 768, "Wrong corrected point count");
-    for (const char* channel : {"histogram_i", "histogram_q"})
-    {
-        int total = 0;
-        for (const auto& bucket : corrected.value(QLatin1String(channel)).toArray())
-        {
-            total += bucket.toInt();
-        }
-        require(total == count, "The corrected histogram dropped samples");
-    }
-    require(QJsonDocument(corrected).toJson(QJsonDocument::Compact).size() < 30 * 1024,
-            "The corrected result exceeds the WebSocket bridge limit");
-}
-
 }
 
 int main()
 {
+    const int stepHz = Spectrum::rxScanStepHz(sampleRate);
+    require(stepHz == 1'600'000 && Spectrum::rxScanStepHz(960'000) < stepHz, "Step must follow usable I/Q bandwidth");
+    const RxScanPlan scan{27'900'000, 31'250'000, stepHz};
+    require(scan.valid() && scan.windows() == 3 && scan.count() == 9, "Wrong scan dimensions");
+    require(scan.low(0) == scan.startHz && scan.high(2) == scan.low(3) && scan.high(8) == scan.stopHz,
+            "Scan windows must cover the selected range");
+    require(scan.center(3) - scan.center(0) == stepHz && scan.center(8) < scan.low(8),
+            "Wrong scan spacing or DC guard for the short last window");
+    require(scan.preamp(2) == 2 && scan.preamp(3) == 0, "Wrong preamp sequence");
+    const RxScanPlan narrow{30'000, 31'000, stepHz};
+    require(narrow.center(0) > narrow.stopHz, "The low tune limit must allow a narrow scan");
+    const RxScanPlan crossing{49'800'000, 50'300'000, stepHz};
+    require(crossing.windows() == 2 && crossing.high(0) == crossing.low(3) &&
+            crossing.center(0) < RxScanPlan::vhfBoundaryHz && crossing.center(3) >= RxScanPlan::vhfBoundaryHz,
+            "The 50 MHz part needs its own receiver setting");
+    require(!RxScanPlan{31'000, 30'000, stepHz}.valid(), "Invalid selection accepted");
+
     Spectrum spectrum;
     require(spectrum.ready(), "FFT is unavailable");
-    const auto noise = spectrum.measureRx(input(0), testCenterHz, sampleRate);
-    auto value = [&noise](const char* name) { return noise.value(QLatin1String(name)).toDouble(); };
-    require(std::abs(value("dc_i") - 12) < 0.25, "Wrong I offset");
-    require(std::abs(value("dc_q") + 7) < 0.25, "Wrong Q offset");
-    require(std::abs(value("amplitude_db") - 6.02) < 0.05, "Wrong amplitude imbalance");
-    require(std::abs(value("phase_deg") - 13) < 0.2, "Wrong phase error");
-    require(std::abs(value("rms_dbfs") - (-55.72)) < 0.1, "Wrong complex RMS");
-    require(value("noise_floor_dbfs") > -110 && value("noise_floor_dbfs") < -100, "Wrong FFT noise floor");
-    require(noise.value(QStringLiteral("spurs")).toArray().isEmpty(), "Random noise produced a spur");
-    require(noise.value(QStringLiteral("points")).toArray().size() == 768, "Wrong point count");
-    for (const auto& channel : {QStringLiteral("histogram_i"), QStringLiteral("histogram_q")})
-    {
-        int total = 0;
-        for (const auto& bucket : noise.value(channel).toArray())
-        {
-            total += bucket.toInt();
-        }
-        require(total == count, "Histogram lost samples");
-    }
-
-    const auto tone = spectrum.measureRx(input(6000), testCenterHz, sampleRate);
-    const auto spurs = tone.value(QStringLiteral("spurs")).toArray();
-    require(spurs.size() == 1, "Tone and its window sidelobes should yield one spur");
-    const auto spur = spurs[0].toObject();
-    require(std::abs(spur.value(QStringLiteral("offset_hz")).toDouble() - toneHz) < 0.5, "Wrong spur offset");
-    require(std::abs(spur.value(QStringLiteral("dbfs")).toDouble() - 20 * std::log10(6000.0 / 32768)) < 0.2,
+    const auto ref = spectrum.measureRx(input(40), centerHz, sampleRate, low, high);
+    const auto ant = spectrum.measureRx(input(40 * std::sqrt(10.0), 4000), centerHz, sampleRate, low, high);
+    const auto floor = [](const QJsonObject& result) { return result.value(QStringLiteral("noise_density_dbfs_hz")).toDouble(); };
+    const double expected = 10 * std::log10(2 * 40.0 * 40 / (32768.0 * 32768 * sampleRate));
+    require(std::abs(floor(ref) - expected) < 0.3, "Noise density must be normalized by the Hann noise bandwidth");
+    require(std::abs(floor(ant) - floor(ref) - 10) < 0.1, "Tone biased the estimated antenna noise increase");
+    require(ref.value(QStringLiteral("spurs")).toArray().isEmpty(), "Noise or DC produced a spur");
+    const auto spurs = ant.value(QStringLiteral("spurs")).toArray();
+    require(spurs.size() == 1, "A tone outside the selected range or a sidelobe was reported");
+    const auto line = spurs[0].toObject();
+    require(std::abs(line.value(QStringLiteral("frequency_hz")).toDouble() - centerHz - toneHz) < 0.5,
+            "Wrong absolute spur frequency");
+    require(std::abs(line.value(QStringLiteral("dbfs")).toDouble() - 20 * std::log10(4000.0 / 32768)) < 0.2,
             "Wrong spur level");
-
-    constexpr double nominal = 122'880'000.0 / 90;
-    testCarrierRemoval(spectrum, 1'800'000, nominal + 12.73);
-    testCarrierRemoval(spectrum, 3'500'000, 2 * nominal - 21.23);
-    require(!tone.contains(QStringLiteral("carrier_correction")), "Correction is only for the two affected bands");
-
-    const auto missing = spectrum.measureRx(input(0), 1'800'000, sampleRate).value(QStringLiteral("carrier_correction")).toObject();
-    require(missing.value(QStringLiteral("status")).toString() == QStringLiteral("missing"),
-            "A noise-only capture should not be corrected");
-
-    const auto twoTones = spectrum.measureRx(input(1000, nominal - 1'800'000, 0, 3000), 1'800'000, sampleRate);
-    const auto corrected = twoTones.value(QStringLiteral("carrier_correction")).toObject();
-    require(std::abs(corrected.value(QStringLiteral("carrier_hz")).toDouble() - nominal) < 0.02,
-            "Correction selected an unrelated stronger carrier");
-    require(std::abs(corrected.value(QStringLiteral("rms_dbfs")).toDouble() - 20 * std::log10(3000.0 / 32768)) < 0.2,
-            "An unrelated carrier was removed");
-
-
-    constexpr int generatorCenter = 14'000'000;
-    const auto reference = spectrum.measureRx(input(0), generatorCenter, sampleRate);
-    const double expectedDensity = 10 * std::log10((48.0 * 48 + 24.0 * 24) / (32768.0 * 32768 * sampleRate));
-    require(std::abs(reference.value(QStringLiteral("noise_density_dbfs_hz")).toDouble() - expectedDensity) < 0.3,
-            "Incorrect local noise density or equivalent noise bandwidth");
-
-    const auto calibration = spectrum.measureTone(input(1000, 50'000.3), generatorCenter, sampleRate, 14'050'000, false);
-    require(calibration.value(QStringLiteral("tone_status")).toString() == QStringLiteral("measured"), "Calibration tone missed");
-    require(std::abs(calibration.value(QStringLiteral("actual_hz")).toDouble() - 14'050'000.3) < 0.02,
-            "Incorrect absolute generator frequency");
-    require(std::abs(calibration.value(QStringLiteral("signal_dbfs")).toDouble() - 20 * std::log10(1000.0 / 32768)) < 0.1,
-            "Incorrect calibrated tone level");
-
-    const auto mirror = spectrum.measureTone(input(3000, 200'000.4, 0, 30, -200'000.4), generatorCenter,
-                                             sampleRate, 14'200'000, true);
-    require(std::abs(mirror.value(QStringLiteral("irr_db")).toDouble() - 40) < 0.2, "Wrong image rejection");
-    const auto mirrorLimit = spectrum.measureTone(input(3000, 200'000.4), generatorCenter, sampleRate, 14'200'000, true);
-    require(mirrorLimit.value(QStringLiteral("irr_lower_db")).toDouble() > 60 &&
-            !mirrorLimit.contains(QStringLiteral("irr_db")), "Expected an image-rejection lower bound");
-
-    const auto skirt = spectrum.measureTone(input(1000, 950'000.4), 13'050'000, sampleRate, generatorCenter, false);
-    require(skirt.value(QStringLiteral("tone_status")).toString() == QStringLiteral("measured"),
-            "The raw DDC skirt outside the interactive FFT span should be measurable");
-    const auto dc = spectrum.measureTone(input(0), generatorCenter, sampleRate, generatorCenter, false);
-    const auto endpoint = spectrum.measureTone(input(0), 13'040'000, sampleRate, generatorCenter, false);
-    require(dc.value(QStringLiteral("tone_status")).toString() == QStringLiteral("dc") &&
-            endpoint.value(QStringLiteral("tone_status")).toString() == QStringLiteral("nyquist"),
-            "DC and Nyquist must remain unqualified");
-
+    const auto band = ant.value(QStringLiteral("bands")).toArray()[0].toObject();
+    require(band.value(QStringLiteral("band")).toString() == QStringLiteral("10 m") && std::abs(floor(band) - floor(ant)) < 0.01,
+            "Band statistics must use only the intersection with the measured range");
+    const auto clip = spectrum.measureRx(input(40, 0, true), centerHz, sampleRate, low, high);
+    require(clip.value(QStringLiteral("clip_count")).toInt() == 1, "Clipping was not detected");
+    auto comb = input(40);
+    for (int index = 0; index < count; ++index)
+    {
+        const double phase = 2 * std::numbers::pi * index / sampleRate;
+        // A periodic pulse with zero mean gives 30 independent lines on each side of DC.
+        const double angle = std::remainder(phase * 11'000, 2 * std::numbers::pi);
+        const double sum = std::abs(angle) < 1e-10 ? 30 :
+            std::cos(15.5 * angle) * std::sin(15 * angle) / std::sin(0.5 * angle);
+        auto* sample = comb.data() + index * 4;
+        const int i = qFromLittleEndian<qint16>(sample) + std::lround(210 * sum);
+        qToLittleEndian(static_cast<qint16>(i), sample);
+    }
+    const auto dense = spectrum.measureRx(comb, centerHz, sampleRate, low, high);
+    require(dense.value(QStringLiteral("spurs")).toArray().size() == 60, "Detected lines must not be capped");
+    const auto dc = spectrum.measureRx(input(40), centerHz, sampleRate, centerHz - 20, centerHz + 20);
+    require(dc.value(QStringLiteral("noise_density_dbfs_hz")).isNull(), "DC gap produced a noise value");
 }

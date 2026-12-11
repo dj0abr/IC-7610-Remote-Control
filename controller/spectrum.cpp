@@ -119,14 +119,14 @@ int Spectrum::level(float power) const
     return static_cast<int>(std::lround(100.0f * std::log10(std::max(power * m_normalization, 1.0e-16f))));
 }
 
-void Spectrum::transform(const char* samples, float meanI, float meanQ)
+void Spectrum::transform(const char* samples)
 {
     const auto* data = reinterpret_cast<const uchar*>(samples);
     for (int i = 0; i < size; ++i)
     {
         const float weight = m_window[i];
-        m_input[i][0] = (qFromLittleEndian<qint16>(data + 4 * i) - meanI) * weight;
-        m_input[i][1] = (qFromLittleEndian<qint16>(data + 4 * i + 2) - meanQ) * weight;
+        m_input[i][0] = qFromLittleEndian<qint16>(data + 4 * i) * weight;
+        m_input[i][1] = qFromLittleEndian<qint16>(data + 4 * i + 2) * weight;
     }
     fftwf_execute(m_plan);
 }

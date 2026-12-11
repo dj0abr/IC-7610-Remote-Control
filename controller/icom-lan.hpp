@@ -15,6 +15,7 @@ namespace icom
 inline constexpr std::uint16_t defaultControlPort = 50001;
 inline constexpr char radioAddress[] = "192.168.10.133";
 inline constexpr int maxRfPowerLevel = 255;
+inline constexpr int rxCivAttempts = 3;
 inline constexpr int maxSsbIfFilterWidthCode = 0x40; // 3.6 kHz
 inline constexpr std::array<int, 2> centeredTwinPbt{128, 128};
 inline constexpr int txAudioRate = 16000;
@@ -61,6 +62,7 @@ public:
     std::uint64_t frequency();
     std::string mode();
     std::uint64_t mainFrequency();
+    std::optional<std::uint64_t> tryReadMainFrequency();
     std::uint64_t subFrequency();
     std::uint64_t setMainFrequency(std::uint64_t hz);
     int rfPower();
