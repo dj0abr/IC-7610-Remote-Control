@@ -639,6 +639,11 @@ public:
         return decodeFrequency(query({0x25, 0x00}));
     }
 
+    std::uint64_t subFrequency()
+    {
+        return decodeFrequency(exchangeCiv(std::array<Byte, 2>{0x25, 0x01}, false, 1, 120ms));
+    }
+
     std::uint64_t setMainFrequency(std::uint64_t hz)
     {
         if (hz < 30000 || hz > 60000000)
@@ -692,6 +697,54 @@ public:
         exchangeCiv(std::array<Byte, 4>{0x14, 0x0a, high, low}, true, 1, 160ms, false);
     }
 
+    void zeroRfPowerOnBothReceivers()
+    {
+        const std::array<Byte, 2> selection{0x07, 0xd2};
+        const int original = readSwitch(selection, 1);
+        const auto select = [&](int receiver) {
+            if (readSwitch(selection, 1) != receiver)
+            {
+                exchangeCiv(std::array<Byte, 2>{0x07, static_cast<Byte>(0xd0 + receiver)}, true, 1, 160ms, false);
+                if (readSwitch(selection, 1) != receiver)
+                {
+                    throw std::runtime_error("MAIN/SUB-Auswahl wurde nicht bestätigt.");
+                }
+            }
+        };
+        try
+        {
+            // RF POWER is not a command that accepts the 29 MAIN/SUB prefix.
+            for (const int receiver : {0, 1})
+            {
+                select(receiver);
+                if (rfPower() != 0)
+                {
+                    setRfPower(0);
+                    if (rfPower() != 0)
+                    {
+                        throw std::runtime_error("RF POWER wurde nicht mit 0 % bestätigt.");
+                    }
+                }
+            }
+            select(original);
+        }
+        catch (...)
+        {
+            select(original);
+            throw;
+        }
+    }
+
+    bool txInhibit()
+    {
+        return readSwitch(std::array<Byte, 2>{0x16, 0x66}, 1) == 1;
+    }
+
+    void setTxInhibit(bool enabled)
+    {
+        exchangeCiv(std::array<Byte, 3>{0x16, 0x66, static_cast<Byte>(enabled)}, true, 1, 160ms, false);
+    }
+
     void setMicGain50Percent()
     {
         // 50% is 128, encoded as two BCD bytes.
@@ -716,6 +769,98 @@ public:
     void setSubPreamp(int level)
     {
         exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x02, static_cast<Byte>(level)}, true, 1, 160ms, false);
+    }
+
+    int subAntenna()
+    {
+        const auto reply = exchangeCiv(std::array<Byte, 3>{0x29, 0x01, 0x12}, false, 1, 120ms);
+        if (reply.size() != 2 || reply[0] > 1 || reply[1] > 1)
+        {
+            throw std::runtime_error("Ungültige SUB-Antennenauswahl vom IC-7610.");
+        }
+        // Keep both the ANT1/ANT2 selection and the RX-ANT flag.
+        return 2 * reply[0] + reply[1];
+    }
+
+    void setSubAntenna(int antenna)
+    {
+        exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x12, static_cast<Byte>(antenna / 2),
+                                       static_cast<Byte>(antenna % 2)}, true, 1, 160ms, false);
+    }
+
+    SubLevelSettings subLevelSettings()
+    {
+        const auto gain = decodeCivLevel(exchangeCiv(std::array<Byte, 4>{0x29, 0x01, 0x14, 0x02}, false, 1, 120ms));
+        if (!gain)
+        {
+            throw std::runtime_error("Ungültiger SUB-RF-GAIN-Wert vom IC-7610.");
+        }
+        return {*gain, readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x1a, 0x04}, 0x13)};
+    }
+
+    void setSubLevelSettings(const SubLevelSettings& desired)
+    {
+        const auto current = subLevelSettings();
+        if (current.rfGain != desired.rfGain)
+        {
+            const auto high = static_cast<Byte>(desired.rfGain / 100);
+            const auto low = static_cast<Byte>(((desired.rfGain / 10 % 10) << 4) | (desired.rfGain % 10));
+            exchangeCiv(std::array<Byte, 6>{0x29, 0x01, 0x14, 0x02, high, low}, true, 1, 160ms, false);
+        }
+        if (current.agc != desired.agc)
+        {
+            exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x1a, 0x04, static_cast<Byte>(desired.agc)},
+                        true, 1, 160ms, false);
+        }
+    }
+
+    SubRxSettings subRxSettings(int centerHz)
+    {
+        const auto attenuator = exchangeCiv(std::array<Byte, 3>{0x29, 0x01, 0x11}, false, 1, 120ms);
+        const auto bcd = attenuator.size() == 1 ? attenuator.front() : 0xff;
+        const int db = (bcd >> 4) * 10 + (bcd & 0x0f);
+        if ((bcd & 0x0f) > 9 || db > 45 || db % 3 != 0)
+        {
+            throw std::runtime_error("Ungültiger SUB-ATT-Wert vom IC-7610.");
+        }
+        return {subPreamp(), db,
+                readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x16, 0x65}, 1) != 0,
+                // The IC-7610 has no DIGI-SEL on the 50 MHz band.
+                centerHz < 50'000'000 && readSwitch(std::array<Byte, 4>{0x29, 0x01, 0x16, 0x4e}, 1) != 0};
+    }
+
+    void setSubRxSettings(int centerHz, const SubRxSettings& desired)
+    {
+        auto current = subRxSettings(centerHz);
+        if (current.digiSel && !desired.digiSel)
+        {
+            exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x4e, 0}, true, 1, 160ms, false);
+            current = subRxSettings(centerHz);
+        }
+        if (current.attenuatorDb != 0 && desired.attenuatorDb == 0)
+        {
+            exchangeCiv(std::array<Byte, 4>{0x29, 0x01, 0x11, 0}, true, 1, 160ms, false);
+            current = subRxSettings(centerHz);
+        }
+        if (current.preamp != desired.preamp)
+        {
+            setSubPreamp(desired.preamp);
+        }
+        if (desired.attenuatorDb != 0 &&
+            (current.attenuatorDb != desired.attenuatorDb || current.preamp != desired.preamp))
+        {
+            const auto bcd = static_cast<Byte>(((desired.attenuatorDb / 10) << 4) | (desired.attenuatorDb % 10));
+            exchangeCiv(std::array<Byte, 4>{0x29, 0x01, 0x11, bcd}, true, 1, 160ms, false);
+        }
+        if (current.ipPlus != desired.ipPlus)
+        {
+            exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x65, static_cast<Byte>(desired.ipPlus)},
+                        true, 1, 160ms, false);
+        }
+        if (!current.digiSel && desired.digiSel)
+        {
+            exchangeCiv(std::array<Byte, 5>{0x29, 0x01, 0x16, 0x4e, 1}, true, 1, 160ms, false);
+        }
     }
 
     void service()
@@ -1166,11 +1311,25 @@ void LanRadio::setRfPower(int level)
     m_impl->radio.setRfPower(level);
 }
 
+void LanRadio::zeroRfPowerOnBothReceivers() { m_impl->radio.zeroRfPowerOnBothReceivers(); }
+bool LanRadio::txInhibit() { return m_impl->radio.txInhibit(); }
+void LanRadio::setTxInhibit(bool enabled) { m_impl->radio.setTxInhibit(enabled); }
+
 void LanRadio::setMicGain50Percent() { m_impl->radio.setMicGain50Percent(); }
 int LanRadio::compressor() { return m_impl->radio.compressor(); }
 void LanRadio::setCompressor(int enabled) { m_impl->radio.setCompressor(enabled); }
+std::uint64_t LanRadio::subFrequency() { return m_impl->radio.subFrequency(); }
+int LanRadio::subAntenna() { return m_impl->radio.subAntenna(); }
+void LanRadio::setSubAntenna(int antenna) { m_impl->radio.setSubAntenna(antenna); }
+SubLevelSettings LanRadio::subLevelSettings() { return m_impl->radio.subLevelSettings(); }
+void LanRadio::setSubLevelSettings(const SubLevelSettings& desired) { m_impl->radio.setSubLevelSettings(desired); }
 int LanRadio::subPreamp() { return m_impl->radio.subPreamp(); }
 void LanRadio::setSubPreamp(int level) { m_impl->radio.setSubPreamp(level); }
+SubRxSettings LanRadio::subRxSettings(int centerHz) { return m_impl->radio.subRxSettings(centerHz); }
+void LanRadio::setSubRxSettings(int centerHz, const SubRxSettings& desired)
+{
+    m_impl->radio.setSubRxSettings(centerHz, desired);
+}
 
 void LanRadio::service()
 {

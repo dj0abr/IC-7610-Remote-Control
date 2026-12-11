@@ -33,6 +33,22 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+struct SubRxSettings
+{
+    int preamp;
+    int attenuatorDb;
+    bool ipPlus;
+    bool digiSel;
+    bool operator==(const SubRxSettings&) const = default;
+};
+
+struct SubLevelSettings
+{
+    int rfGain;
+    int agc;
+    bool operator==(const SubLevelSettings&) const = default;
+};
+
 class LanRadio
 {
 public:
@@ -45,16 +61,26 @@ public:
     std::uint64_t frequency();
     std::string mode();
     std::uint64_t mainFrequency();
+    std::uint64_t subFrequency();
     std::uint64_t setMainFrequency(std::uint64_t hz);
     int rfPower();
     std::optional<int> readMainSMeter();
     std::optional<int> readTxMeter(TxMeter meter, std::chrono::milliseconds timeout);
     void setRfPower(int level);
+    void zeroRfPowerOnBothReceivers();
+    bool txInhibit();
+    void setTxInhibit(bool enabled);
     void setMicGain50Percent();
     int compressor();
     void setCompressor(int enabled);
     int subPreamp();
     void setSubPreamp(int level);
+    int subAntenna();
+    void setSubAntenna(int antenna);
+    SubLevelSettings subLevelSettings();
+    void setSubLevelSettings(const SubLevelSettings& desired);
+    SubRxSettings subRxSettings(int centerHz);
+    void setSubRxSettings(int centerHz, const SubRxSettings& desired);
     void service();
     bool txAudioReady() const;
     bool transmitting(int attempts = 1);

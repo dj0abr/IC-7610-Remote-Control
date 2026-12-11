@@ -119,6 +119,7 @@ bool isCommand(const QJsonObject& object)
         op == QStringLiteral("volume") || op == QStringLiteral("audio_output") || op == QStringLiteral("rx_filter") ||
         op == QStringLiteral("ptt") || op == QStringLiteral("rf_power") ||
         op == QStringLiteral("compressor") || op == QStringLiteral("preamp") ||
+        op == QStringLiteral("rx_measurement") ||
         op == QStringLiteral("rtty_rx") || op == QStringLiteral("rtty_step") ||
         op == QStringLiteral("rtty_tx_start") || op == QStringLiteral("rtty_tx_write") ||
         op == QStringLiteral("rtty_tx_stop") || op == QStringLiteral("rtty_tx_keepalive") ||
@@ -426,6 +427,11 @@ constexpr Asset assets[] = {
     {"/app.js", ":/web/app.js", "text/javascript; charset=utf-8"},
     {"/i18n.js", ":/web/i18n.js", "text/javascript; charset=utf-8"},
     {"/plots.js", ":/web/plots.js", "text/javascript; charset=utf-8"},
+    {"/rx-measurements.js", ":/web/rx-measurements.js", "text/javascript; charset=utf-8"},
+    {"/rx-generator.js", ":/web/rx-generator.js", "text/javascript; charset=utf-8"},
+    {"/rx-report.js", ":/web/rx-report.js", "text/javascript; charset=utf-8"},
+    {"/jspdf-4.2.1.min.js", ":/web/jspdf-4.2.1.min.js", "text/javascript; charset=utf-8"},
+    {"/jspdf-LICENSE.txt", ":/web/jspdf-LICENSE.txt", "text/plain; charset=utf-8"},
     {"/audio.js", ":/web/audio.js", "text/javascript; charset=utf-8"},
     {"/tx-audio.js", ":/web/tx-audio.js", "text/javascript; charset=utf-8"},
     {"/tx-worklet.js", ":/web/tx-worklet.js", "text/javascript; charset=utf-8"},

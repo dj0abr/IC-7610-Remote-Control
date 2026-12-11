@@ -50,6 +50,102 @@ constexpr quint16 piPort = 50010;
 constexpr int maxPiBlock = 262144;
 constexpr int zoomHalfSpanHz = 30000;
 constexpr int spectrumFps = 20;
+constexpr int rxMeasurementSeconds = 2;
+constexpr std::array rxMeasurementFrequencies{1800000, 3500000, 7000000, 14000000, 28000000, 50000000};
+enum class RxSweepPhase { Preparing, Tuning, Measuring, RestoringSettings, RestoringFrequency };
+constexpr std::array rxMeasurementProfiles{
+    icom::SubRxSettings{0, 0, false, false}, icom::SubRxSettings{0, 0, true, false},
+    icom::SubRxSettings{1, 0, false, false}, icom::SubRxSettings{1, 0, true, false},
+    icom::SubRxSettings{2, 0, false, false}, icom::SubRxSettings{2, 0, true, false},
+    icom::SubRxSettings{0, 6, false, false}, icom::SubRxSettings{0, 6, true, false},
+    icom::SubRxSettings{1, 6, false, false}, icom::SubRxSettings{1, 6, true, false},
+    icom::SubRxSettings{2, 6, false, false}, icom::SubRxSettings{2, 6, true, false},
+};
+constexpr int rxProfilesPerFrequency = static_cast<int>(rxMeasurementProfiles.size());
+constexpr int rxMeasurementCount = static_cast<int>(rxMeasurementFrequencies.size()) * rxProfilesPerFrequency;
+
+enum class RxExperiment { Noise, Calibration, Linearity, Response, Image };
+
+struct RxMeasurementPlan
+{
+    static constexpr int referenceHz = 14'000'000;
+    RxExperiment experiment = RxExperiment::Noise;
+    double generatorDbm = -80;
+    int antenna = -1;
+    bool digiSel = false;
+
+    bool usesGenerator() const { return experiment != RxExperiment::Noise; }
+
+    int count() const
+    {
+        if (experiment == RxExperiment::Noise) return rxMeasurementCount;
+        if (experiment == RxExperiment::Response) return 193;
+        return rxProfilesPerFrequency;
+    }
+
+    int center(int step) const
+    {
+        if (experiment == RxExperiment::Noise) return rxMeasurementFrequencies[step / rxProfilesPerFrequency];
+        if (experiment == RxExperiment::Response) return 13'040'000 + step * 10'000;
+        return referenceHz;
+    }
+
+    int generatorHz() const
+    {
+        if (experiment == RxExperiment::Response) return referenceHz;
+        if (experiment == RxExperiment::Image) return 14'200'000;
+        return 14'050'000;
+    }
+
+    bool lastAtCenter(int nextStep) const
+    {
+        return experiment == RxExperiment::Response || nextStep % rxProfilesPerFrequency == 0;
+    }
+
+    const icom::SubRxSettings& profile(int step) const
+    {
+        return rxMeasurementProfiles[experiment == RxExperiment::Response ? 0 : step % rxProfilesPerFrequency];
+    }
+
+    int captureBytes(int rate) const
+    {
+        return experiment == RxExperiment::Response ? rate : rate * rxMeasurementSeconds * 4;
+    }
+};
+
+std::optional<RxMeasurementPlan> generatorPlan(const QJsonObject& request)
+{
+    RxMeasurementPlan plan;
+    const auto name = request.value(QStringLiteral("experiment")).toString();
+    if (name == QStringLiteral("calibration")) plan.experiment = RxExperiment::Calibration;
+    else if (name == QStringLiteral("linearity")) plan.experiment = RxExperiment::Linearity;
+    else if (name == QStringLiteral("response")) plan.experiment = RxExperiment::Response;
+    else if (name == QStringLiteral("image")) plan.experiment = RxExperiment::Image;
+    else return std::nullopt;
+
+    plan.antenna = request.value(QStringLiteral("antenna")).toInt(-1);
+    if (plan.antenna < 0 || plan.antenna > 3) return std::nullopt;
+    if (plan.experiment == RxExperiment::Response)
+    {
+        plan.digiSel = request.value(QStringLiteral("digi_sel")).toBool();
+    }
+    else if (plan.experiment == RxExperiment::Image)
+    {
+        plan.generatorDbm = -60;
+    }
+    else
+    {
+        plan.generatorDbm = request.value(QStringLiteral("generator_dbm")).toDouble(-999);
+        const double minimum = plan.experiment == RxExperiment::Linearity ? -100 : -130;
+        if (!std::isfinite(plan.generatorDbm) || plan.generatorDbm < minimum || plan.generatorDbm > -40)
+        {
+            return std::nullopt;
+        }
+    }
+    return plan;
+}
+
+
 constexpr int audioFrameSamples = SsbDemodulator::audioRate / 50;
 constexpr qint64 streamQueueLimit = 128 * 1024;
 constexpr qint64 mainStepHz = 50;
@@ -412,6 +508,7 @@ class Backend : public QObject
 public:
     Backend(const QString& hostOverride, int pttLeadMs)
     {
+        m_rxProtectionLocked = m_settings.contains(QString::fromLatin1(MainControl::rxProtectionKey));
         m_host = m_settings.value(QStringLiteral("network/pi"), QStringLiteral("192.168.10.140")).toString();
         if (!hostOverride.isEmpty())
         {
@@ -487,9 +584,15 @@ public:
         m_ftPoll.setTimerType(Qt::PreciseTimer);
         connect(&m_ftPoll, &QTimer::timeout, this, &Backend::pollFt);
         qRegisterMetaType<ft8multi::RadioReport>();
+        m_rxMeasurementTimer.setSingleShot(true);
+        connect(&m_rxMeasurementTimer, &QTimer::timeout, this, &Backend::rxMeasurementTimeout);
 
         m_mainControl->moveToThread(&m_mainThread);
         connect(&m_mainThread, &QThread::finished, m_mainControl, &QObject::deleteLater);
+        connect(m_mainControl, &MainControl::rxProtectionChanged, this, &Backend::rxProtectionChanged);
+        connect(m_mainControl, &MainControl::rxMeasurementPrepared, this, &Backend::rxMeasurementPrepared);
+        connect(m_mainControl, &MainControl::rxMeasurementConfigured, this, &Backend::rxMeasurementConfigured);
+        connect(m_mainControl, &MainControl::rxMeasurementRestored, this, &Backend::rxMeasurementRestored);
         connect(m_mainControl, &MainControl::frequencyChanged, this, &Backend::updateMainFrequency);
         connect(m_mainControl, &MainControl::statusChanged, this, &Backend::updateMainStatus);
         connect(m_mainControl, &MainControl::sidebandChanged, this,
@@ -522,11 +625,12 @@ public:
             disconnect(m_gui, nullptr, this, nullptr);
             m_gui->abort();
         }
+        // Save band-specific RX settings before closing the Pi stream and changing SUB.
+        QMetaObject::invokeMethod(m_mainControl, "stop", Qt::BlockingQueuedConnection);
         disconnect(&m_pi, nullptr, this, nullptr);
         m_pi.abort();
         m_spectrumThread.quit();
         m_spectrumThread.wait();
-        QMetaObject::invokeMethod(m_mainControl, "stop", Qt::BlockingQueuedConnection);
         m_mainThread.quit();
         m_mainThread.wait();
         m_ftCleanup.waitForDone();
@@ -595,7 +699,7 @@ private:
         while (m_server.hasPendingConnections())
         {
             QTcpSocket* client = m_server.nextPendingConnection();
-            if (m_gui)
+            if (m_gui || m_rxMeasurementId || m_rxProtectionPending)
             {
                 client->write("{\"type\":\"state\",\"phase\":\"error\",\"text\":\"Backend bereits belegt.\"}\n");
                 connect(client, &QTcpSocket::disconnected, client, &QObject::deleteLater);
@@ -622,6 +726,7 @@ private:
             sendRttyState();
             sendSstvState();
             startMainControl();
+            sendRxProtection(0, -1, {});
         }
     }
 
@@ -634,6 +739,11 @@ private:
             if (operation == QStringLiteral("ptt") || operation == QStringLiteral("tx_audio"))
             {
                 handleTxInput(request, operation == QStringLiteral("ptt"));
+                continue;
+            }
+            if (operation == QStringLiteral("rx_measurement"))
+            {
+                handleRxMeasurement(request);
                 continue;
             }
             if (operation.startsWith(QStringLiteral("ft_")))
@@ -669,6 +779,11 @@ private:
                 {
                     stepMain(request.value(QStringLiteral("steps")).toInt(), digitalStepHz);
                 }
+                continue;
+            }
+            if ((rxGuideLocked() || m_rxMeasurementId) && operation == QStringLiteral("setup"))
+            {
+                setupReply(request, false, QStringLiteral("Adresse kann während der RX-Messung nicht geändert werden."));
                 continue;
             }
             if ((m_rxPaused || m_clientPttId || streamTxBusy()) &&
@@ -747,6 +862,10 @@ private:
                 continue;
             }
             const bool newBand = m_desired != band;
+            if (m_rxMeasurementId)
+            {
+                continue;
+            }
             if (m_desired && newBand)
             {
                 QMetaObject::invokeMethod(m_mainControl, "bandChanged", Qt::QueuedConnection, Q_ARG(quint64, m_mainSession));
@@ -1041,7 +1160,7 @@ private:
     bool ftCanTransmit() const
     {
         return m_ft && ftStationConfigured() && m_ftDemodulating && m_mainConfirmed &&
-            m_txReady && !m_rxPaused && !m_clientPttId && !streamTxBusy() &&
+            m_txReady && !m_rxPaused && !rxGuideLocked() && !m_rxMeasurementId && !m_clientPttId && !streamTxBusy() &&
             !m_ftRadio && m_active && m_active == m_desired && m_active->id != QStringLiteral("cb") &&
             m_mainHz >= m_active->lowHz &&
             (m_ftConfig.reply_on_rx_frequency ? ftMinTxOffset : ftPrimaryTxOffset()) <= ftMaxTxOffsetForBand(*m_ftMode);
@@ -1311,7 +1430,7 @@ private:
 
     bool canStreamTx(qint64 dialHz, qint64 highestToneHz) const
     {
-        if (m_ftMode || m_ftRadio || m_clientPttId || streamTxBusy() ||
+        if (m_ftMode || m_ftRadio || m_clientPttId || streamTxBusy() || rxGuideLocked() || m_rxMeasurementId ||
             !m_txReady || m_rxPaused || !m_mainConfirmed || dialHz != m_mainHz ||
             !m_active || m_active != m_desired || m_active->id == QStringLiteral("cb"))
         {
@@ -2347,6 +2466,7 @@ private:
         m_ftRadio.reset();
         m_clientPttId = 0;
         m_txReady = false;
+        m_rxConfirmed = false;
         ++m_mainSession;
         m_mainRevision = 0;
         for (int index = 0; index < MainControl::RadioSettingCount; ++index)
@@ -2378,7 +2498,7 @@ private:
             if (action == QStringLiteral("start"))
             {
                 const auto mode = request.value(QStringLiteral("mode")).toString(QStringLiteral("hold"));
-                if (!m_txReady || m_rxPaused || m_clientPttId || m_ftMode || m_rtty || m_sstv ||
+                if (!m_txReady || m_rxPaused || rxGuideLocked() || m_rxMeasurementId || m_clientPttId || m_ftMode || m_rtty || m_sstv ||
                     m_ftRadio || streamTxBusy())
                 {
                     return;
@@ -2418,7 +2538,9 @@ private:
 
     void requestRadioSetting(const QString& operation, const QJsonObject& request)
     {
-        if (m_rxPaused || m_clientPttId || streamTxBusy())
+        if (m_rxPaused || m_clientPttId || streamTxBusy() ||
+            (m_rxMeasurementId && operation == QStringLiteral("preamp")) ||
+            (rxGuideLocked() && operation == QStringLiteral("rf_power")))
         {
             return;
         }
@@ -2491,7 +2613,12 @@ private:
         {
             return;
         }
-        m_txReady = ready && phase == QStringLiteral("rx");
+        m_rxConfirmed = phase == QStringLiteral("rx");
+        m_txReady = ready && m_rxConfirmed;
+        if (!m_rxConfirmed)
+        {
+            finishRxMeasurement(QStringLiteral("Das Funkgerät hat den bestätigten Empfang verlassen."));
+        }
         if (m_ft && m_ftTxAuthorized && !m_txReady && !m_ftRadio)
         {
             disarmFt();
@@ -2584,7 +2711,7 @@ private:
     void updateDemodulator(bool reset = true, bool sstvFineTune = false)
     {
         const qint64 offset = m_mainHz - m_center;
-        const bool usable = !m_rxPaused && m_active && m_active == m_desired && m_mainHz > 0;
+        const bool usable = !m_rxPaused && !m_rxMeasurementId && m_active && m_active == m_desired && m_mainHz > 0;
         const bool receiving = usable && m_streamAudio && std::abs(offset) + m_rxFilter.highHz <= Spectrum::usableHalfWidthHz;
         const bool digitalUsable = usable && std::abs(offset) + RxFilterSettings::maximumHz <= Spectrum::usableHalfWidthHz;
         const bool ftReceiving = digitalUsable && m_ftMode;
@@ -2698,8 +2825,20 @@ private:
 
     void guiDisconnected()
     {
-        QTcpSocket* client = m_gui;
-        m_gui = nullptr;
+        QTcpSocket* client = std::exchange(m_gui, nullptr);
+        client->deleteLater();
+        m_rxProtectedAntenna = -1;
+        if (m_rxMeasurementId)
+        {
+            finishRxMeasurement(QStringLiteral("Die Verbindung wurde während der RX-Messreihe unterbrochen."));
+            return;
+        }
+        resetDisconnectedGui();
+    }
+
+    void resetDisconnectedGui()
+    {
+        m_rxConfirmed = false;
         m_mainHz = 0;
         m_mainConfirmed = false;
         m_streamAudio = false;
@@ -2723,7 +2862,6 @@ private:
         m_deadline.stop();
         m_pi.abort();
         resetPi();
-        client->deleteLater();
     }
 
     void resetPi()
@@ -2737,12 +2875,15 @@ private:
         m_header = false;
         m_active = nullptr;
         m_pending = nullptr;
+        m_rxPendingCenter = 0;
         updateDemodulator();
+        finishRxMeasurement(QStringLiteral("Der I/Q-Empfang wurde unterbrochen oder SUB wurde neu abgestimmt."));
     }
 
     void connectPi()
     {
-        if (m_rxPaused || !m_gui || !m_desired || m_pi.state() != QAbstractSocket::UnconnectedState)
+        if (m_rxPaused || m_rxMeasurementId || !m_gui || !m_desired ||
+            m_pi.state() != QAbstractSocket::UnconnectedState)
         {
             return;
         }
@@ -2793,7 +2934,7 @@ private:
 
     void tune()
     {
-        if (m_rxPaused || !m_desired)
+        if (m_rxPaused || m_rxMeasurementId || !m_desired)
         {
             return;
         }
@@ -2850,7 +2991,7 @@ private:
     {
         const auto status = qFromBigEndian<quint32>(payload);
         const auto center = qFromBigEndian<quint64>(payload + 4);
-        if (!m_pending || center < 30000 || center > 60000000)
+        if ((!m_pending && !m_rxPendingCenter) || center < 30000 || center > 60000000)
         {
             fault(QStringLiteral("Ungültige SUB-Antwort vom Pi"));
             return false;
@@ -2863,6 +3004,12 @@ private:
             // Changing SUB restarts capture on the Pi and discards a settling block.
             m_iqClock.resetOrigin();
             m_center = static_cast<int>(center);
+        }
+        if (m_rxPendingCenter)
+        {
+            const int target = std::exchange(m_rxPendingCenter, 0);
+            rxMeasurementTuned(status == 0 && m_center == target);
+            return m_header;
         }
         if (requested != m_desired)
         {
@@ -2919,7 +3066,7 @@ private:
             completeBytes += 12 + payload;
         }
         // Ignore clock comparisons if this thread was descheduled while reading the clocks.
-        if (endIndex != m_index && clockReadTime <= std::chrono::milliseconds(5) &&
+        if (!m_rxMeasurementId && endIndex != m_index && clockReadTime <= std::chrono::milliseconds(5) &&
             m_iqClock.observeSystemClock(received, steadyBefore + clockReadTime / 2))
         {
             m_iqGap = true;
@@ -2954,7 +3101,7 @@ private:
             offset += 12 + payload;
         }
         m_data.remove(0, offset);
-        if (!m_rxPaused && m_active && !m_pending)
+        if (!m_rxPaused && m_active && !m_pending && !m_rxPendingCenter)
         {
             m_deadline.start();
         }
@@ -2982,6 +3129,445 @@ private:
     {
         m_samples.clear();
         ++m_spectrumGeneration;
+    }
+
+    void sendRxMeasurement(int id, QJsonObject result)
+    {
+        result.insert(QStringLiteral("type"), QStringLiteral("rx-measurement"));
+        result.insert(QStringLiteral("id"), id);
+        send(result);
+    }
+
+    void completeRxMeasurement()
+    {
+        const int id = std::exchange(m_rxMeasurementId, 0);
+        m_rxCapturing = false;
+        m_rxPendingCenter = 0;
+        m_rxMeasurementTimer.stop();
+        m_rxCapture.clear();
+        if (!m_gui)
+        {
+            resetDisconnectedGui();
+            return;
+        }
+        if (m_header && !m_rxPaused && m_desired && m_center == m_desired->centerHz)
+        {
+            activate();
+        }
+        else if (m_header)
+        {
+            m_active = nullptr;
+            tune();
+        }
+        sendRxMeasurement(id, {{QStringLiteral("phase"), QStringLiteral("done")},
+                               {QStringLiteral("error"), m_rxMeasurementError},
+                               {QStringLiteral("restore_error"), m_rxRestoreError}});
+    }
+
+    void restoreRxMeasurementFrequency()
+    {
+        m_rxPhase = RxSweepPhase::RestoringFrequency;
+        if (!m_header)
+        {
+            // When the I/Q connection has dropped, its normal reconnect selects the GUI band.
+            completeRxMeasurement();
+        }
+        else if (m_center == m_rxResumeCenter)
+        {
+            completeRxMeasurement();
+        }
+        else
+        {
+            requestRxMeasurementCenter(m_rxResumeCenter);
+        }
+    }
+
+    void restoreRxMeasurementSettings()
+    {
+        m_rxPhase = RxSweepPhase::RestoringSettings;
+        m_rxCapturing = false;
+        m_rxCapture.clear();
+        m_rxMeasurementTimer.start(8000);
+        QMetaObject::invokeMethod(m_mainControl, "finishRxMeasurement", Qt::QueuedConnection,
+            Q_ARG(quint64, m_mainSession), Q_ARG(int, m_rxMeasurementId));
+    }
+
+    void finishRxMeasurement(const QString& error)
+    {
+        if (!m_rxMeasurementId)
+        {
+            return;
+        }
+        if (m_rxMeasurementError.isEmpty())
+        {
+            m_rxMeasurementError = error;
+        }
+        switch (m_rxPhase)
+        {
+        case RxSweepPhase::Measuring:
+            restoreRxMeasurementSettings();
+            break;
+        case RxSweepPhase::Preparing:
+        case RxSweepPhase::Tuning:
+            if (!m_rxPendingCenter)
+            {
+                restoreRxMeasurementFrequency();
+            }
+            break;
+        case RxSweepPhase::RestoringSettings:
+            // Finish restoring the current band before tuning back.
+            break;
+        case RxSweepPhase::RestoringFrequency:
+            if (!m_rxPendingCenter)
+            {
+                completeRxMeasurement();
+            }
+            break;
+        }
+    }
+
+    void rxMeasurementTimeout()
+    {
+        if (m_rxPhase == RxSweepPhase::RestoringSettings)
+        {
+            rxMeasurementRestored(m_mainSession, m_rxMeasurementId,
+                QStringLiteral("Die Wiederherstellung der SUB-Einstellungen wurde nicht bestätigt."));
+        }
+        else if (m_rxPendingCenter)
+        {
+            // Discard the connection so a late reply cannot be mistaken for a new tune.
+            fault(QStringLiteral("Zeitüberschreitung beim Abstimmen von SUB."));
+        }
+        else
+        {
+            finishRxMeasurement(QStringLiteral("Zeitüberschreitung bei der RX-Messung."));
+        }
+    }
+
+    void requestRxMeasurementCenter(int centerHz)
+    {
+        m_rxPendingCenter = centerHz;
+        m_rxMeasurementTimer.start(8000);
+        m_deadline.start();
+        m_pi.write("SET SUB " + QByteArray::number(centerHz) + '\n');
+    }
+
+    void tuneRxMeasurement()
+    {
+        m_rxPhase = RxSweepPhase::Tuning;
+        const int center = m_rxPlan.center(m_rxMeasurementStep);
+        sendRxMeasurement(m_rxMeasurementId, {{QStringLiteral("phase"), QStringLiteral("tuning")},
+                                              {QStringLiteral("center_hz"), center},
+                                              {QStringLiteral("step"), m_rxMeasurementStep},
+                                              {QStringLiteral("total"), m_rxPlan.count()}});
+        requestRxMeasurementCenter(center);
+    }
+
+    void rxMeasurementPrepared(quint64 session, int id, int antenna, const QString& error)
+    {
+        if (id != m_rxMeasurementId || session != m_mainSession || m_rxPhase != RxSweepPhase::Preparing)
+        {
+            return;
+        }
+        if (!error.isEmpty())
+        {
+            finishRxMeasurement(error);
+            return;
+        }
+        if (antenna != m_rxProtectedAntenna || (m_rxPlan.usesGenerator() && antenna != m_rxPlan.antenna))
+        {
+            finishRxMeasurement(QStringLiteral("Bitte denselben SUB-Antenneneingang wie bei der 50-Ω-Messung auswählen."));
+            return;
+        }
+        m_rxReferenceAntenna = antenna;
+        tuneRxMeasurement();
+    }
+
+    void rxMeasurementTuned(bool confirmed)
+    {
+        if (m_rxPhase == RxSweepPhase::RestoringFrequency)
+        {
+            if (!confirmed)
+            {
+                if (!m_rxRestoreError.isEmpty())
+                {
+                    m_rxRestoreError += QLatin1Char(' ');
+                }
+                m_rxRestoreError += QStringLiteral("Die ursprüngliche SUB-Frequenz wurde nicht bestätigt.");
+                // The normal stream startup will retry selection of the GUI band.
+                m_pi.abort();
+                resetPi();
+                return;
+            }
+            completeRxMeasurement();
+        }
+        else if (!confirmed)
+        {
+            finishRxMeasurement(QStringLiteral("Der IC-7610 hat die Messfrequenz nicht bestätigt."));
+        }
+        else if (!m_rxMeasurementError.isEmpty())
+        {
+            restoreRxMeasurementFrequency();
+        }
+        else
+        {
+            m_rxPhase = RxSweepPhase::Measuring;
+            rxMeasurementStep();
+        }
+    }
+
+    void rxMeasurementRestored(quint64 session, int id, const QString& error)
+    {
+        if (id != m_rxMeasurementId || session != m_mainSession || m_rxPhase != RxSweepPhase::RestoringSettings)
+        {
+            return;
+        }
+        if (!error.isEmpty() || !m_rxMeasurementError.isEmpty() || m_rxMeasurementStep == m_rxPlan.count())
+        {
+            m_rxRestoreError = error;
+            restoreRxMeasurementFrequency();
+        }
+        else
+        {
+            tuneRxMeasurement();
+        }
+    }
+
+    void nextRxMeasurementStep()
+    {
+        ++m_rxMeasurementStep;
+        if (m_rxPlan.lastAtCenter(m_rxMeasurementStep))
+        {
+            restoreRxMeasurementSettings();
+        }
+        else
+        {
+            rxMeasurementStep();
+        }
+    }
+
+    void rxMeasurementStep()
+    {
+        const auto& profile = m_rxPlan.profile(m_rxMeasurementStep);
+        const bool fixedLevel = m_rxPlan.usesGenerator() || m_center == RxMeasurementPlan::referenceHz;
+        m_rxCapturing = false;
+        m_rxMeasurementTimer.start(8000);
+        sendRxMeasurement(m_rxMeasurementId, {{QStringLiteral("phase"), QStringLiteral("setting")},
+                                              {QStringLiteral("step"), m_rxMeasurementStep},
+                                              {QStringLiteral("total"), m_rxPlan.count()},
+                                              {QStringLiteral("center_hz"), m_center},
+                                              {QStringLiteral("preamp"), profile.preamp},
+                                              {QStringLiteral("attenuator_db"), profile.attenuatorDb},
+                                              {QStringLiteral("ip_plus"), profile.ipPlus},
+                                              {QStringLiteral("digi_sel"), m_rxPlan.digiSel}});
+        QMetaObject::invokeMethod(m_mainControl, "configureRxMeasurement", Qt::QueuedConnection,
+            Q_ARG(quint64, m_mainSession), Q_ARG(int, m_rxMeasurementId), Q_ARG(int, m_rxMeasurementStep),
+            Q_ARG(int, m_center), Q_ARG(int, m_rxReferenceAntenna), Q_ARG(int, profile.preamp),
+            Q_ARG(int, profile.attenuatorDb), Q_ARG(bool, profile.ipPlus), Q_ARG(bool, m_rxPlan.digiSel),
+            Q_ARG(bool, fixedLevel));
+    }
+
+    void rxMeasurementConfigured(quint64 session, int id, int step, bool unsupported, bool levelConfirmed, const QString& error)
+    {
+        if (id != m_rxMeasurementId || session != m_mainSession || step != m_rxMeasurementStep ||
+            m_rxPhase != RxSweepPhase::Measuring)
+        {
+            return;
+        }
+        if (!error.isEmpty())
+        {
+            finishRxMeasurement(error);
+            return;
+        }
+        if (unsupported)
+        {
+            sendRxMeasurement(id, {{QStringLiteral("phase"), QStringLiteral("skipped")},
+                                   {QStringLiteral("step"), step}});
+            nextRxMeasurementStep();
+            return;
+        }
+
+        m_rxLevelConfirmed = levelConfirmed;
+        // Let captured I/Q blocks from the previous front-end setting drain first.
+        QTimer::singleShot(250, this, [this, session, id, step] {
+            if (id == m_rxMeasurementId && session == m_mainSession && step == m_rxMeasurementStep &&
+                m_rxPhase == RxSweepPhase::Measuring)
+            {
+                m_rxCapture.reserve(m_rxPlan.captureBytes(m_rate));
+                m_rxCapturing = true;
+            }
+        });
+    }
+
+    bool rxGuideLocked() const
+    {
+        return m_rxProtectionLocked || m_rxProtectionPending;
+    }
+
+    void sendRxProtection(int id, int antenna, const QString& error)
+    {
+        sendRxMeasurement(id, {{QStringLiteral("phase"), QStringLiteral("protection")},
+                               {QStringLiteral("locked"), rxGuideLocked()},
+                               {QStringLiteral("antenna"), antenna}, {QStringLiteral("error"), error}});
+    }
+
+    void rxProtectionChanged(int id, bool locked, int antenna, const QString& error)
+    {
+        m_rxProtectionPending = false;
+        m_rxProtectionLocked = locked;
+        m_rxProtectedAntenna = m_gui ? antenna : -1;
+        sendRxProtection(id, antenna, error);
+        sendFtState();
+    }
+
+    void requestRxProtection(int id, bool enable)
+    {
+        if (m_rxProtectionPending || m_rxMeasurementId)
+        {
+            sendRxProtection(id, -1, QStringLiteral("Bitte warten, bis der laufende Schritt beendet ist."));
+            return;
+        }
+        if (!m_rxConfirmed || m_rxPaused || m_clientPttId || streamTxBusy() || m_ftRadio ||
+            m_ftTxAuthorized || m_ftArmed || m_ftDisarmRequest)
+        {
+            sendRxProtection(id, -1, QStringLiteral("Bitte zuerst alle Sendefunktionen beenden und auf Empfang warten."));
+            return;
+        }
+        m_rxProtectionPending = true;
+        m_rxProtectedAntenna = -1;
+        sendFtState();
+        QMetaObject::invokeMethod(m_mainControl, [control = m_mainControl, session = m_mainSession, id, enable] {
+            control->setRxProtection(session, id, enable);
+        }, Qt::QueuedConnection);
+    }
+
+    void handleRxMeasurement(const QJsonObject& request)
+    {
+        const int id = request.value(QStringLiteral("id")).toInt();
+        const auto action = request.value(QStringLiteral("action")).toString();
+        if (id <= 0)
+        {
+            return;
+        }
+        if (action == QStringLiteral("protect") || action == QStringLiteral("release"))
+        {
+            requestRxProtection(id, action == QStringLiteral("protect"));
+            return;
+        }
+        if (action == QStringLiteral("cancel") && id == m_rxMeasurementId)
+        {
+            finishRxMeasurement(QStringLiteral("RX-Messreihe abgebrochen."));
+        }
+        const bool generator = action == QStringLiteral("generator");
+        if (action != QStringLiteral("start") && !generator)
+        {
+            return;
+        }
+        const auto plan = generator ? generatorPlan(request) : std::optional(RxMeasurementPlan{});
+        QString error;
+        if (!plan)
+        {
+            error = QStringLiteral("Ungültige Generator-Messparameter.");
+        }
+        else if (m_rxMeasurementId || m_rxAnalysisBusy || m_rxProtectionPending)
+        {
+            error = QStringLiteral("Eine RX-Messung läuft noch.");
+        }
+        else if (!m_rxProtectionLocked || m_rxProtectedAntenna < 0)
+        {
+            error = QStringLiteral("Bitte den Sendeschutz im RX-Messassistenten zuerst bestätigen.");
+        }
+        else if (!m_rxConfirmed || m_rxPaused || m_clientPttId || streamTxBusy() || m_ftRadio)
+        {
+            error = QStringLiteral("Das Funkgerät muss sich im bestätigten Empfang befinden.");
+        }
+        else if (m_ftTxAuthorized || m_ftArmed || m_ftDisarmRequest)
+        {
+            error = QStringLiteral("Bitte FT-Senden beenden, bevor die RX-Messung startet.");
+        }
+        else if (!m_active || m_active != m_desired || m_pending)
+        {
+            error = QStringLiteral("Bitte warten, bis der I/Q-Empfang bereit ist.");
+        }
+        if (!error.isEmpty())
+        {
+            sendRxMeasurement(id, {{QStringLiteral("phase"), QStringLiteral("done")}, {QStringLiteral("error"), error}});
+            return;
+        }
+
+        m_rxMeasurementId = id;
+        m_rxPlan = *plan;
+        m_rxMeasurementStep = 0;
+        m_rxResumeCenter = m_center;
+        m_rxMeasurementError.clear();
+        m_rxRestoreError.clear();
+        m_rxPhase = RxSweepPhase::Preparing;
+        QJsonArray targets;
+        if (!generator)
+        {
+            for (const int frequency : rxMeasurementFrequencies)
+            {
+                targets.append(frequency);
+            }
+        }
+        sendRxMeasurement(id, {{QStringLiteral("phase"), QStringLiteral("started")},
+                               {QStringLiteral("frequencies_hz"), targets}});
+        stopFt();
+        resetSpectrum();
+        updateDemodulator();
+        m_rxMeasurementTimer.start(8000);
+        QMetaObject::invokeMethod(m_mainControl, "prepareRxMeasurement", Qt::QueuedConnection,
+            Q_ARG(quint64, m_mainSession), Q_ARG(int, id));
+    }
+
+    void captureRxMeasurement(const char* data, int length)
+    {
+        if (!m_rxCapturing)
+        {
+            return;
+        }
+        const int target = m_rxPlan.captureBytes(m_rate);
+        m_rxCapture.append(data, std::min(length, target - m_rxCapture.size()));
+        if (m_rxCapture.size() != target)
+        {
+            return;
+        }
+
+        m_rxCapturing = false;
+        m_rxAnalysisBusy = true;
+        QMetaObject::invokeMethod(m_spectrum, [this, spectrum = m_spectrum, capture = std::exchange(m_rxCapture, {}),
+                                             center = m_center, rate = m_rate, session = m_mainSession,
+                                             id = m_rxMeasurementId, step = m_rxMeasurementStep, plan = m_rxPlan,
+                                             antenna = m_rxReferenceAntenna, levelConfirmed = m_rxLevelConfirmed] {
+            auto result = plan.usesGenerator()
+                ? spectrum->measureTone(capture, center, rate, plan.generatorHz(), plan.experiment == RxExperiment::Image)
+                : spectrum->measureRx(capture, center, rate);
+            result.insert(QStringLiteral("antenna"), antenna);
+            result.insert(QStringLiteral("fixed_level"), levelConfirmed);
+            if (plan.usesGenerator())
+            {
+                result.insert(QStringLiteral("generator_dbm"), plan.generatorDbm);
+            }
+            auto correction = result.take(QStringLiteral("carrier_correction")).toObject();
+            result.insert(QStringLiteral("phase"), QStringLiteral("result"));
+            result.insert(QStringLiteral("step"), step);
+            QMetaObject::invokeMethod(this, [this, session, id, step, result = std::move(result),
+                                             correction = std::move(correction)]() mutable {
+                m_rxAnalysisBusy = false;
+                if (session == m_mainSession && id == m_rxMeasurementId && step == m_rxMeasurementStep &&
+                    m_rxPhase == RxSweepPhase::Measuring)
+                {
+                    sendRxMeasurement(id, result);
+                    if (!correction.isEmpty())
+                    {
+                        correction.insert(QStringLiteral("phase"), QStringLiteral("corrected"));
+                        correction.insert(QStringLiteral("step"), step);
+                        sendRxMeasurement(id, correction);
+                    }
+                    nextRxMeasurementStep();
+                }
+            }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
     }
 
     void queueSpectrum()
@@ -3013,8 +3599,20 @@ private:
 
     void samples(const char* data, int length, quint64 firstIq, ft8multi::Time received, qint64 endAudioSample)
     {
-        if (m_rxPaused || !m_active || !m_gui)
+        if (m_rxPaused || !m_active || (!m_gui && !m_rxMeasurementId))
         {
+            return;
+        }
+        if (m_rxMeasurementId)
+        {
+            if (m_rxCapturing && std::all_of(data, data + length, [](char byte) { return byte == 0; }))
+            {
+                finishRxMeasurement(QStringLiteral("Der I/Q-Empfang wurde unterbrochen oder SUB wurde neu abgestimmt."));
+            }
+            else
+            {
+                captureRxMeasurement(data, length);
+            }
             return;
         }
         // The IC-7610 supplies zeroed I/Q during TX, including before the CI-V status arrives.
@@ -3175,6 +3773,24 @@ private:
     const Band* m_active = nullptr;
     QByteArray m_data;
     QByteArray m_samples;
+    QByteArray m_rxCapture;
+    QTimer m_rxMeasurementTimer;
+    RxMeasurementPlan m_rxPlan;
+    bool m_rxLevelConfirmed = false;
+    int m_rxMeasurementId = 0;
+    bool m_rxProtectionPending = false;
+    bool m_rxProtectionLocked = false;
+    int m_rxProtectedAntenna = -1;
+    int m_rxMeasurementStep = 0;
+    int m_rxResumeCenter = 0;
+    int m_rxPendingCenter = 0;
+    int m_rxReferenceAntenna = -1;
+    QString m_rxMeasurementError;
+    QString m_rxRestoreError;
+    RxSweepPhase m_rxPhase = RxSweepPhase::Preparing;
+    bool m_rxCapturing = false;
+    bool m_rxConfirmed = false;
+    bool m_rxAnalysisBusy = false;
     quint64 m_index = 0;
     IqUtcClock m_iqClock;
     bool m_iqGap = false;

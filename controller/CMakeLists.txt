@@ -46,7 +46,7 @@ target_compile_options(sstv-codec PRIVATE -Wall -Wextra -Wpedantic)
 find_package(libft8multi 0.3.3 CONFIG REQUIRED HINTS
     "${CMAKE_CURRENT_SOURCE_DIR}/../../libft8multi/build/install"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../ft8/libft8multi/build/install")
-add_executable(kmcontrol-backend backend.cpp adif-retention.cpp main-control.cpp spectrum.cpp ssb-demod.cpp
+add_executable(kmcontrol-backend backend.cpp adif-retention.cpp main-control.cpp spectrum.cpp rx-measurement.cpp ssb-demod.cpp
     rx-audio-filter.cpp rx-notch.cpp rtty/decoder.cpp rtty/encoder.cpp)
 target_link_libraries(kmcontrol-backend PRIVATE Qt5::Core Qt5::Network PkgConfig::FFTW LiquidDSP
     ${SPEEXDSP_TARGET} icom-lan libft8multi::libft8multi sstv-codec)
@@ -72,6 +72,11 @@ install(FILES "$<TARGET_FILE:libft8multi::libft8multi>" "$<TARGET_SONAME_FILE:li
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(rx-measurement-test tests/rx-measurement.cpp spectrum.cpp rx-measurement.cpp)
+    target_include_directories(rx-measurement-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(rx-measurement-test PRIVATE Qt5::Core PkgConfig::FFTW)
+    target_compile_options(rx-measurement-test PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME rx-measurement COMMAND rx-measurement-test)
     add_executable(adif-retention-test tests/adif-retention.cpp adif-retention.cpp)
     target_link_libraries(adif-retention-test PRIVATE Qt5::Core)
     target_compile_options(adif-retention-test PRIVATE -Wall -Wextra -Wpedantic)

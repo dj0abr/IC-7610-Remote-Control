@@ -1,5 +1,8 @@
 #include "main-control.hpp"
 
+#include <QDebug>
+#include <QSettings>
+#include <QVariantMap>
 #include <QtEndian>
 #include <algorithm>
 #include <cmath>
@@ -98,6 +101,11 @@ void MainControl::start(const QString& address, quint64 session)
 void MainControl::stop()
 {
     m_timer->stop();
+    const QString rxError = restoreSubAfterMeasurement();
+    if (!rxError.isEmpty())
+    {
+        qWarning().noquote() << rxError;
+    }
     const bool restoreVoiceMode = m_receiveMode != ReceiveMode::Voice || m_mainModePending || m_usbFilterBeforeFt;
     m_receiveMode = ReceiveMode::Voice;
     if (m_radio)
@@ -814,6 +822,296 @@ void MainControl::tune(qint64 lowHz, qint64 highHz, quint64 revision)
     }
 }
 
+void MainControl::confirmZeroRfPower()
+{
+    auto& power = m_radioSettings[RfPower];
+    power.requested.reset();
+    m_radio->zeroRfPowerOnBothReceivers();
+    power = {};
+    emit radioSettingChanged(m_session, RfPower, 0, {});
+}
+
+void MainControl::setRxProtection(quint64 session, int id, bool enable)
+{
+    QSettings settings;
+    const auto key = QString::fromLatin1(rxProtectionKey);
+    settings.sync();
+    bool locked = settings.contains(key);
+    const auto saved = settings.value(key).toMap();
+    int antenna = -1;
+    QString error;
+    try
+    {
+        if (session != m_session || !m_radio || m_radio->transmitting())
+        {
+            throw std::runtime_error("Das Funkgerät muss sich im bestätigten Empfang befinden.");
+        }
+        if (locked && saved.value(QStringLiteral("radio")).toString() != m_address)
+        {
+            throw std::runtime_error("Die gespeicherte Sendesperre gehört zu einer anderen Funkgeräteadresse.");
+        }
+        if (enable)
+        {
+            // Save the previous hardware state before attempting any CI-V write.
+            const bool inhibited = m_radio->txInhibit();
+            if (!locked)
+            {
+                settings.setValue(key, QVariantMap{{QStringLiteral("radio"), m_address},
+                                                     {QStringLiteral("inhibited"), inhibited}});
+                settings.sync();
+                if (settings.status() != QSettings::NoError)
+                {
+                    throw std::runtime_error("Der Zustand der Sendesperre konnte nicht gespeichert werden.");
+                }
+                locked = true;
+            }
+            if (!inhibited)
+            {
+                m_radio->setTxInhibit(true);
+            }
+            if (!m_radio->txInhibit())
+            {
+                throw std::runtime_error("TX Inhibit wurde vom IC-7610 nicht bestätigt.");
+            }
+            confirmZeroRfPower();
+            antenna = m_radio->subAntenna();
+        }
+        else if (locked)
+        {
+            const bool original = saved.value(QStringLiteral("inhibited")).toBool();
+            if (m_radio->txInhibit() != original)
+            {
+                m_radio->setTxInhibit(original);
+            }
+            if (m_radio->txInhibit() != original)
+            {
+                throw std::runtime_error("Der vorherige Zustand von TX Inhibit wurde nicht bestätigt.");
+            }
+            settings.remove(key);
+            settings.sync();
+            if (settings.status() != QSettings::NoError)
+            {
+                throw std::runtime_error("Der Zustand der Sendesperre konnte nicht gespeichert werden.");
+            }
+            locked = false;
+        }
+    }
+    catch (const std::exception& exception)
+    {
+        qWarning("CI-V RX-Sendeschutz: %s", exception.what());
+        error = enable
+            ? QStringLiteral("Der IC-7610 hat die Sendesperre und 0 % RF POWER für MAIN und SUB nicht vollständig bestätigt.")
+            : QStringLiteral("Der Sendeschutz konnte nicht zurückgesetzt werden. Bitte erneut versuchen.");
+    }
+    emit rxProtectionChanged(id, locked, antenna, error);
+}
+
+void MainControl::prepareRxMeasurement(quint64 session, int id)
+{
+    if (session != m_session)
+    {
+        return;
+    }
+    m_rxPower50MHz.reset();
+    int antenna = -1;
+    QString error;
+    try
+    {
+        if (!m_radio || m_radio->transmitting())
+        {
+            error = QStringLiteral("Das Funkgerät muss sich im bestätigten Empfang befinden.");
+        }
+        else
+        {
+            if (!m_radio->txInhibit())
+            {
+                throw std::runtime_error("TX Inhibit ist ausgeschaltet.");
+            }
+            confirmZeroRfPower();
+            antenna = m_radio->subAntenna();
+        }
+    }
+    catch (const std::exception& exception)
+    {
+        qWarning("CI-V RX-Messung: %s", exception.what());
+        error = QStringLiteral("Sendesperre, 0 % RF POWER oder SUB-Antenneneingang konnten nicht bestätigt werden.");
+    }
+    emit rxMeasurementPrepared(session, id, antenna, error);
+}
+
+void MainControl::configureRxMeasurement(quint64 session, int id, int step, int centerHz, int antenna,
+                                         int preamp, int attenuatorDb, bool ipPlus, bool digiSel, bool fixedLevel)
+{
+    if (session != m_session)
+    {
+        return;
+    }
+    QString error;
+    bool unsupported = false;
+    bool levelConfirmed = false;
+    try
+    {
+        if (!m_radio || m_radio->transmitting())
+        {
+            error = QStringLiteral("Das Funkgerät muss sich im bestätigten Empfang befinden.");
+        }
+        else if (!m_radio->txInhibit())
+        {
+            error = QStringLiteral("Die Sendesperre am IC-7610 ist nicht mehr aktiv.");
+        }
+        else if (m_rxOriginal && m_rxSeriesId != id)
+        {
+            error = QStringLiteral("Eine RX-Messung läuft noch.");
+        }
+        else if (m_radio->subFrequency() != static_cast<std::uint64_t>(centerHz))
+        {
+            error = QStringLiteral("Die SUB-Frequenz hat sich während der Messung geändert.");
+        }
+        else
+        {
+            // The radio distinguishes the HF and 50 MHz RF POWER settings.
+            const bool power50MHz = centerHz >= 50'000'000;
+            if (m_rxPower50MHz != power50MHz)
+            {
+                try
+                {
+                    confirmZeroRfPower();
+                    m_rxPower50MHz = power50MHz;
+                }
+                catch (const std::exception& exception)
+                {
+                    qWarning("CI-V RF POWER: %s", exception.what());
+                    emit rxMeasurementConfigured(session, id, step, false, false,
+                        QStringLiteral("0 % RF POWER wurde auf dem Messband nicht für MAIN und SUB bestätigt."));
+                    return;
+                }
+            }
+
+            const int currentAntenna = m_radio->subAntenna();
+            if (!m_rxOriginal)
+            {
+                m_rxOriginal = RxOriginal{centerHz, currentAntenna, m_radio->subRxSettings(centerHz), std::nullopt};
+                m_rxSeriesId = id;
+            }
+            if (currentAntenna != antenna)
+            {
+                m_radio->setSubAntenna(antenna);
+                if (m_radio->subAntenna() != antenna)
+                {
+                    throw std::runtime_error("Der SUB-Antenneneingang wurde nicht bestätigt.");
+                }
+            }
+
+            if (fixedLevel && !m_rxOriginal->level)
+            {
+                try
+                {
+                    m_rxOriginal->level = m_radio->subLevelSettings();
+                }
+                catch (const std::exception&)
+                {
+                    // Without a snapshot, leave these controls alone and withhold absolute results.
+                }
+            }
+
+            const icom::SubRxSettings desired{preamp, attenuatorDb, ipPlus, digiSel};
+            try
+            {
+                m_radio->setSubRxSettings(centerHz, desired);
+                unsupported = m_radio->subRxSettings(centerHz) != desired;
+            }
+            catch (const icom::CivRejected&)
+            {
+                unsupported = true;
+            }
+
+            if (!unsupported && fixedLevel && m_rxOriginal->level)
+            {
+                try
+                {
+                    const icom::SubLevelSettings desiredLevel{255, 0};
+                    m_radio->setSubLevelSettings(desiredLevel);
+                    levelConfirmed = m_radio->subLevelSettings() == desiredLevel;
+                }
+                catch (const std::exception&)
+                {
+                    // The run can still provide digital readings with an unconfirmed setting.
+                }
+            }
+        }
+    }
+    catch (const std::exception& exception)
+    {
+        qWarning("CI-V RX-Messung: %s", exception.what());
+        error = QStringLiteral("SUB-Einstellungen konnten nicht über CI-V bestätigt werden.");
+    }
+    emit rxMeasurementConfigured(session, id, step, unsupported, levelConfirmed, error);
+}
+
+QString MainControl::restoreSubAfterMeasurement()
+{
+    const auto original = std::exchange(m_rxOriginal, std::nullopt);
+    m_rxSeriesId = 0;
+    m_rxRestorePending = false;
+    if (!original)
+    {
+        return {};
+    }
+    try
+    {
+        if (m_radio && !m_radio->transmitting() &&
+            m_radio->subFrequency() == static_cast<std::uint64_t>(original->centerHz))
+        {
+            bool frontEndRestored = false;
+            try
+            {
+                if (m_radio->subAntenna() != original->antenna)
+                {
+                    m_radio->setSubAntenna(original->antenna);
+                }
+                m_radio->setSubRxSettings(original->centerHz, original->settings);
+                frontEndRestored = m_radio->subRxSettings(original->centerHz) == original->settings &&
+                                   m_radio->subAntenna() == original->antenna;
+            }
+            catch (const std::exception& exception)
+            {
+                qWarning("CI-V RX-Messung: %s", exception.what());
+            }
+            bool levelRestored = true;
+            if (original->level)
+            {
+                m_radio->setSubLevelSettings(*original->level);
+                levelRestored = m_radio->subLevelSettings() == original->level;
+            }
+            if (frontEndRestored && levelRestored)
+            {
+                return {};
+            }
+        }
+    }
+    catch (const std::exception& exception)
+    {
+        qWarning("CI-V RX-Messung: %s", exception.what());
+    }
+    return QStringLiteral("Die ursprünglichen SUB-Einstellungen konnten nicht wiederhergestellt werden.");
+}
+
+void MainControl::finishRxMeasurement(quint64 session, int id)
+{
+    if (session != m_session)
+    {
+        return;
+    }
+    if (m_rxSeriesId == id)
+    {
+        m_rxRestorePending = true;
+    }
+    else
+    {
+        emit rxMeasurementRestored(session, id, {});
+    }
+}
+
 void MainControl::setRadioSetting(quint64 session, int index, int value)
 {
     if (session == m_session && m_radio && m_txPhase == QStringLiteral("rx") &&
@@ -1063,7 +1361,7 @@ void MainControl::updateRadio()
 
         m_radio->service();
         const bool micGainDue = m_micGainDue && now >= *m_micGainDue;
-        const bool settingWritePending = micGainDue || m_mainModePending ||
+        const bool settingWritePending = micGainDue || m_mainModePending || m_rxRestorePending ||
             std::ranges::any_of(m_radioSettings, [](const auto& setting) { return setting.requested.has_value(); });
         if (processDigitalTx(Clock::now(), settingWritePending) ||
             processStreamTx(Clock::now(), settingWritePending) ||
@@ -1090,6 +1388,12 @@ void MainControl::updateRadio()
         {
             updateTxMeters(Clock::now());
             return;
+        }
+        if (m_rxRestorePending)
+        {
+            const int id = m_rxSeriesId;
+            const QString error = restoreSubAfterMeasurement();
+            emit rxMeasurementRestored(m_session, id, error);
         }
         if (micGainDue)
         {

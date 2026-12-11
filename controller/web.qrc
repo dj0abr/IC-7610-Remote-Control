@@ -5,6 +5,11 @@
     <file>web/app.js</file>
     <file>web/i18n.js</file>
     <file>web/plots.js</file>
+    <file>web/rx-measurements.js</file>
+    <file>web/rx-generator.js</file>
+    <file>web/rx-report.js</file>
+    <file>web/jspdf-4.2.1.min.js</file>
+    <file>web/jspdf-LICENSE.txt</file>
     <file>web/audio.js</file>
     <file>web/tx-audio.js</file>
     <file>web/tx-worklet.js</file>

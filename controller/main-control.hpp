@@ -33,6 +33,7 @@ public:
     enum class ReceiveMode { Voice, Data, Ft };
 
     explicit MainControl(QObject* parent = nullptr);
+    static constexpr auto rxProtectionKey = "rx-guide/protection";
     // These methods only update input under the mutex and can run in the backend thread.
     void pttInput(quint64 session, quint32 id, const QString& action, bool latched);
     void txAudioInput(quint64 session, quint32 id, QByteArray pcm);
@@ -54,8 +55,17 @@ public slots:
     void setRadioSetting(quint64 session, int index, int value);
     void setReceiveMode(quint64 session, icom::Sideband sideband, ReceiveMode mode);
     void bandChanged(quint64 session);
+    void setRxProtection(quint64 session, int id, bool enable);
+    void prepareRxMeasurement(quint64 session, int id);
+    void configureRxMeasurement(quint64 session, int id, int step, int centerHz, int antenna,
+                                int preamp, int attenuatorDb, bool ipPlus, bool digiSel, bool fixedLevel);
+    void finishRxMeasurement(quint64 session, int id);
 
 signals:
+    void rxProtectionChanged(int id, bool locked, int antenna, const QString& error);
+    void rxMeasurementPrepared(quint64 session, int id, int antenna, const QString& error);
+    void rxMeasurementConfigured(quint64 session, int id, int step, bool unsupported, bool levelConfirmed, const QString& error);
+    void rxMeasurementRestored(quint64 session, int id, const QString& error);
     void frequencyChanged(quint64 session, quint64 revision, qint64 hz);
     void statusChanged(quint64 session, quint64 revision, const QString& text);
     void sidebandChanged(quint64 session, bool usb, bool data, const QString& error);
@@ -77,6 +87,8 @@ private:
         bool matches(qint64 frequency) const { return frequency >= lowHz && frequency <= highHz; }
     };
 
+    void confirmZeroRfPower();
+    QString restoreSubAfterMeasurement();
     void updateRadio();
     struct SettingState
     {
@@ -152,6 +164,17 @@ private:
     QElapsedTimer m_clock;
     std::unique_ptr<icom::LanRadio> m_radio;
     std::optional<TuneRequest> m_requested;
+    std::optional<bool> m_rxPower50MHz;
+    struct RxOriginal
+    {
+        int centerHz;
+        int antenna;
+        icom::SubRxSettings settings;
+        std::optional<icom::SubLevelSettings> level;
+    };
+    std::optional<RxOriginal> m_rxOriginal;
+    int m_rxSeriesId = 0;
+    bool m_rxRestorePending = false;
     std::array<SettingState, RadioSettingCount> m_radioSettings{};
     ReceiveMode m_receiveMode = ReceiveMode::Voice;
     struct UsbFilter

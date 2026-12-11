@@ -1,5 +1,6 @@
 import {BrowserAudio, grantMicrophoneAccess} from '/audio.js';
 import {PlotPair} from '/plots.js';
+import {createRxMeasurements} from '/rx-measurements.js';
 import {Microphone} from '/tx-audio.js';
 import {createFtPanel} from '/ft-panel.js';
 import {createRttyPanel} from '/rtty-panel.js';
@@ -7,6 +8,7 @@ import {createSstvPanel, sstvModes} from '/sstv-panel.js';
 import {language, locale, setLanguage, setMessage, translate} from '/i18n.js';
 
 const element = id => document.getElementById(id);
+const rxMeasurements = createRxMeasurements(send, renderTx);
 const bandSelect = element('band');
 const modeSelect = element('sideband');
 const volume = element('volume');
@@ -284,7 +286,7 @@ function setMicrophoneError(text) {
 }
 
 function canStartPtt() {
-  return audioEnabled && microphone.ready && tx.ready && tx.phase === 'rx' && !ftView.active && !ft.busy() &&
+  return !rxMeasurements.txLocked() && audioEnabled && microphone.ready && tx.ready && tx.phase === 'rx' && !ftView.active && !ft.busy() &&
     !rttyState?.enabled && (sstvState?.mode ?? 'off') === 'off' && !streamTxBusy();
 }
 
@@ -534,7 +536,7 @@ function setVolume(percent) {
 }
 
 function renderRfPower() {
-  rfPower.disabled = confirmedPower === null || tx.phase !== 'rx' || !!pttId || streamTxBusy();
+  rfPower.disabled = rxMeasurements.txLocked() || confirmedPower === null || tx.phase !== 'rx' || !!pttId || streamTxBusy();
   if (rfPower.disabled) {
     editingPower = false;
   }
@@ -1014,6 +1016,9 @@ function handleState(message) {
 
 function control(message) {
   switch (message.type) {
+    case 'rx-measurement':
+      rxMeasurements.receive(message);
+      break;
     case 'tx':
       updateTx(message);
       break;
@@ -1114,6 +1119,7 @@ function control(message) {
       setMessage(element('main-frequency'), message.text, 'title');
       break;
     case 'bridge-status':
+      if (message.text === 'Backend-Verbindung beendet') rxMeasurements.disconnect();
       if (!lastProblem || message.text !== 'Backend-Verbindung beendet') {
         lastProblem = message.text;
       }
@@ -1206,6 +1212,7 @@ function connect() {
     activeBand = null;
     rttyState = null;
     sstvState = null;
+    rxMeasurements.disconnect();
     sstv.disconnect();
     rtty.disconnect();
     rtty.clearText();
@@ -1339,7 +1346,8 @@ function pttKey(event) {
 window.addEventListener('keydown', event => {
   const key = pttKey(event);
   const target = event.target;
-  if (!key || (key === 'Enter' && target !== pttButton) || pttButton.disabled ||
+  if (rxMeasurements.isOpen() || target === element('rx-measurements-open') ||
+      !key || (key === 'Enter' && target !== pttButton) || pttButton.disabled ||
       event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       target.isContentEditable || target.closest?.('input, textarea, select, summary, #qrz-key-form button') ||
       (!pttId && target.closest?.('.filter-presets button'))) {
@@ -1431,6 +1439,7 @@ function applyLanguage(next) {
   renderBrowserDevices();
   renderTx();
   ft.languageChanged();
+  rxMeasurements.languageChanged();
   overview.languageChanged();
   zoom.languageChanged();
 }

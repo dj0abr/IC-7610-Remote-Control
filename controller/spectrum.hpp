@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <fftw3.h>
@@ -39,11 +40,13 @@ public:
     };
 
     bool ready() const;
+    QJsonObject measureRx(const QByteArray& samples, int centerHz, int sampleRate);
+    QJsonObject measureTone(const QByteArray& samples, int centerHz, int sampleRate, int generatorHz, bool image);
     Frames render(const QByteArray& samples, const Band& band, int centerHz, int sampleRate,
                   qint64 mainHz, int zoomHalfSpanHz);
 
 private:
-    void transform(const QByteArray& samples);
+    void transform(const char* samples, float meanI = 0, float meanQ = 0);
     QJsonArray wideLevels(const Band& band, int centerHz, int sampleRate) const;
     QJsonArray zoomLevels(int offsetHz, int halfSpanHz, int sampleRate) const;
     float power(int bin) const;
